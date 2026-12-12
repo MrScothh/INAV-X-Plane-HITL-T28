@@ -66,14 +66,18 @@ plugin's GPS too (no fix, `NAVIGATION_UNSAFE`). A port with the GPS function (no
 - the modes the plans use (it replaces INSTALL.md's AUX table: put that back to fly with the plugin's radio), and
   channel 7 as INSTALL.md has it (1000 gear up, 1500 gear down with half flaps): up for the climb, down for the RTH and
   its landing;
-- the gains and rates the T-28 flies with on the HITL bench, a cruise throttle of 1250 (at INAV's 1400 the T-28 cruises
-  at 34 m/s), and X-Plane's height over the ground as the rangefinder (`--rangefinder`; the plugin's frames carry
-  none, and INSTALL.md's fake rangefinder would otherwise report a hardware failure and block arming).
+- the gains and rates the T-28 flies with on the HITL bench, but INAV's default yaw gains (the real T-28's skidded
+  the model in nav turns), a bank ceiling of 40 degrees (`max_angle_inclination_rll`: a nav turn banks up to it, not
+  to `nav_fw_bank_angle`), a cruise throttle of 1350 (at INAV's 1400 the T-28 cruises at 34 m/s; at 1250 it circled
+  the approach at 9 m/s and stalled in a turn), and X-Plane's height over the ground as the rangefinder
+  (`--rangefinder`; the plugin's frames carry none, and INSTALL.md's fake rangefinder would otherwise report a
+  hardware failure and block arming).
 
-With stock INAV 10 the landing works but is long: the T-28 touches down about 250 m past the landing point and up to
-60 m to the side of it, at 15-16 m/s. Flown with INAV 10's SITL (Linux, in WSL), the plugin's own sensor noise on:
-`takeoff_rth` (take-off, RTH at 50 m, INAV's landing, disarmed on the ground) and the same with
-`--fault gps_lost@15+15` (no fix for 15 s in the climb, then home and landed).
+Flown with INAV 10's SITL (Linux, in WSL) and `--sensor-noise`: `takeoff_rth` (take-off, RTH at 50 m, the approach
+circled at 8 m and 11.5 m/s, INAV's landing, disarmed on the ground) touches down 7-12 m past the landing point and
+2-3 m to the side of it, at 9.5 m/s and 1 m/s of sink; the same with `--fault gps_lost@15+15` (no fix for 15 s in the
+climb, then home) touches down 9 m past it. The first turn of the approach banks to 45 degrees and loses 2.5 m of
+its 8: `--site 0,0,15` would leave more room, with a final twice as steep (not flown yet).
 
 ## Scripted flights (`--plan`)
 

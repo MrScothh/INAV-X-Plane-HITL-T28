@@ -1,0 +1,66 @@
+# The T-28 for the scripted flights: docs/INSTALL.md's settings with the plans' modes. Channel 5 ARM, channel 6 flight
+# mode (low ANGLE, middle NAV POSHOLD, high MANUAL), channel 7 gear and flaps as INSTALL.md has them (1000 gear up,
+# 1500 gear down with half flaps; the plans use gear_up_ch7 and gear_down_ch7), channel 8 NAV RTH.
+# Applied to a SITL by --profile; on a flight controller it replaces INSTALL.md's AUX table (put that back to fly with
+# the plugin's radio).
+set platform_type = AIRPLANE
+set receiver_type = SIM (SITL)
+feature GPS
+feature OSD
+set has_flaps = ON
+aux 0 0 0 1700 2100
+aux 1 1 1 900 1300
+aux 2 11 1 1300 1700
+aux 3 12 1 1700 2100
+aux 4 10 3 1700 2100
+aux 5 0 0 900 900
+# the mixer whole: INAV reads servo rules only up to the first empty one, so INSTALL.md's rules 4-6 alone (written
+# for a board that has its surface rules already) leave INAV with no servo mixer and no outputs for the plugin; rule 3
+# is the flap compensation (channel 7 on the elevator), which X-Plane does not see (it takes INAV's stabilised output)
+mmix reset
+mmix 0 1.000 0.000 0.000 0.000
+smix reset
+smix 0 1 1 100 0 -1
+smix 1 2 0 100 0 -1
+smix 2 5 2 100 0 -1
+smix 3 1 10 4 0 -1
+smix 4 3 10 100 0 -1
+smix 5 4 10 100 0 -1
+servo 4 1000 2000 1600 100
+logic 0 1 -1 2 2 41 0 1 0
+logic 1 1 0 38 0 7 0 1500 0
+logic 2 1 -1 2 2 41 0 3 0
+logic 3 1 2 38 0 7 0 2000 0
+set rangefinder_hardware = FAKE
+# fed with X-Plane's height over the ground by the profile's --rangefinder (the plugin's frames carry none)
+set nav_fw_alt_control_response = 45
+set nav_fw_land_approach_length = 12000
+set failsafe_procedure = RTH
+set nav_rth_allow_landing = ALWAYS
+# gains and rates the T-28 flies with on the HITL bench (stock INAV 10 settings only)
+set fw_p_pitch = 15
+set fw_i_pitch = 5
+set fw_d_pitch = 5
+set fw_ff_pitch = 80
+set fw_p_roll = 15
+set fw_i_roll = 3
+set fw_d_roll = 7
+set fw_p_yaw = 50
+set fw_i_yaw = 0
+set fw_d_yaw = 20
+set fw_ff_yaw = 255
+set fw_turn_assist_pitch_gain = 0.400
+set nav_fw_pos_z_p = 22
+set nav_fw_pos_z_i = 6
+set nav_fw_pos_z_d = 2
+set nav_fw_pos_xy_p = 55
+set fw_iterm_lock_rate_threshold = 100
+set tpa_rate = 80
+set roll_rate = 18
+set pitch_rate = 9
+set yaw_rate = 3
+set nav_fw_control_smoothness = 2
+set nav_rth_altitude = 5000
+set throttle_idle = 5.000
+set nav_fw_cruise_thr = 1250
+set nav_fw_min_thr = 1050

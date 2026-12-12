@@ -1,0 +1,4 @@
+__pycache__/
+*.pyc
+sitl_run/
+inav_diff_before_*.txt

@@ -1,0 +1,16 @@
+# Applied by --osd to a SITL: an MSP DisplayPort OSD on UART3 (unused in the SITL) on the PAL grid (30x16) of an
+# analogue OSD, so INAV keeps an OSD screen and sends it in its MSP_SIMULATOR replies.
+feature OSD
+serial 2 33554432 115200 115200 0 115200
+set osd_video_system = PAL
+# INAV's default elements plus home direction and distance, vario, vertical speed, pitch, roll and custom element 1
+osd_layout 0 22 40 8 V
+osd_layout 0 23 42 8 V
+osd_layout 0 25 23 5 V
+osd_layout 0 26 23 4 V
+osd_layout 0 41 1 7 V
+osd_layout 0 42 1 8 V
+osd_layout 0 147 22 3 V
+# custom element 1: ground speed in m/s (logic 4 = ground speed [cm/s] / 10, shown with one decimal)
+logic 4 1 -1 17 2 9 0 10 0
+osd_custom_elements 0 24 4 1 0 0 0 0 0 "M/S"

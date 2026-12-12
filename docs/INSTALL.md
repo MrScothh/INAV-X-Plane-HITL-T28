@@ -17,15 +17,17 @@ end of that page.
 ## 2. INAV
 
 Configure the board as for a real aircraft of this kind. The settings below are what the T-28 wants; put them in the
-CLI (adapt the AUX channels to your taste, they are what the plugin's radio will drive):
+CLI. The plugin sends INAV no radio channels: fly with the radio bound to the board (keep its own `receiver_type`), or
+let `scenarios/` fly the sticks of a plan, which needs `receiver_type = SIM (SITL)` (its T-28 profile sets it). Adapt
+the AUX channels to your radio:
 
 ```
 set platform_type = AIRPLANE
-set receiver_type = SIM
 feature GPS
 feature OSD
 set has_flaps = ON
-# modes: ARM on AUX1 high; ANGLE on AUX2 low, NAV ALTHOLD mid, NAV CRUISE high; NAV LAUNCH AUX3 high; NAV RTH AUX4 high
+# modes: ARM on AUX1 high; ANGLE on the whole of AUX2 and MANUAL on AUX2 low (MANUAL wins); THRUST REVERSE on AUX3
+# high; OSD ALT 1 and OSD ALT 2 on AUX9 middle and high
 aux 0 0 0 1700 2100
 aux 1 1 1 900 2100
 aux 2 12 1 900 1300
@@ -42,8 +44,10 @@ logic 0 1 -1 2 2 41 0 1 0
 logic 1 1 0 38 0 7 0 1500 0
 logic 2 1 -1 2 2 41 0 3 0
 logic 3 1 2 38 0 7 0 2000 0
-# the real aircraft's flap compensation: +4 % of the flap channel on the elevator, see MODEL.md
-smix 8 1 15 4 0 -1
+# the real aircraft's flap compensation: +4 % of the flap channel (channel 7) on the elevator, see MODEL.md; the rule
+# right after the last one (INAV stops reading rules at the first empty one). The plugin takes the elevator from
+# INAV's stabilised output, not from this servo, so in X-Plane it changes nothing
+smix 6 1 10 4 0 -1
 # a fake rangefinder, so the plugin's one is taken
 set rangefinder_hardware = FAKE
 save

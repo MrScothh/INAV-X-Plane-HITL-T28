@@ -1,0 +1,28 @@
+{
+  "simulator": "xplane",
+  "model": "T28_RC_1200",
+  "description": "the 1.2 m T-28 of aircraft/T28_RC_1200",
+  "configs": [
+    "config.txt"
+  ],
+  "options": {
+    "site": [
+      0,
+      0,
+      8
+    ],
+    "rangefinder": true,
+    "osd": true,
+    "xp_aircraft": "Aircraft/Extra Aircraft/T28_RC_1200/T28_RC.acf"
+  },
+  "plan": {
+    "gear_down_ch7": 1500,
+    "gear_up_ch7": 1000,
+    "takeoff_throttle": 1850,
+    "rotate_at": 3.0,
+    "rotate_pitch": 1300,
+    "climb_until": 18.0,
+    "climb_pitch": 1430,
+    "climb_throttle": 1650
+  }
+}

@@ -1,0 +1,5 @@
+# Overlay for the autotune plan: channel 8 in the middle is AUTO TUNE (high is NAV RTH, channel 7 stays the gear's).
+# The plan flies its manoeuvres in ANGLE, where AUTO TUNE learns the FeedForward gains; the rates stay as the profile
+# sets them (FIXED). Fly it once on top of a profile with --save-diff, then copy the fw_ff_* values into the profile.
+aux 5 21 3 1300 1700
+set fw_autotune_rate_adjustment = FIXED

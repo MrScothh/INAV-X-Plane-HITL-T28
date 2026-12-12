@@ -35,6 +35,10 @@ builds for Linux too (untested here); macOS is not built.
   The full list, the menu and the datarefs: [docs/PLUGIN.md](docs/PLUGIN.md).
 - **The tools** (`tools/`): the scripts that measured the real aircraft in its logs and the model in X-Plane, side by
   side, so the same method can be applied to another airframe: [docs/TOOLS.md](docs/TOOLS.md).
+- **The scenarios** (`scenarios/`): a tool between the plugin and INAV for scripted flights (take-off, RTH, failsafe),
+  sensor error models and faults injected in flight (GPS lost or drifting, pitot, compass, barometer, failsafe), a
+  landing site set ahead of the aircraft, and INAV's SITL started and configured for you:
+  [docs/SCENARIOS.md](docs/SCENARIOS.md).
 
 ## Getting started
 
@@ -48,7 +52,8 @@ aircraft/T28_RC_1200/   the X-Plane aircraft, plugin included: copy into X-Plane
 aircraft/generator/     the script that builds the .acf from a blank Plane Maker file, and the Blender model
 plugin/                 plugin source, Windows build script, the original Docker build for Linux, the original docs
 tools/                  log-matching tools (Python 3, numpy, pandas) and the noise model measured on the logs
-docs/                   installation, plugin reference, model report, tools
+scenarios/              scripted flights, sensor errors and faults between the plugin and INAV (Python 3.11+)
+docs/                   installation, plugin reference, model report, tools, scenarios
 ```
 
 ## Credits and license

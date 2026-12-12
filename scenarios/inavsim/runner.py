@@ -1,0 +1,443 @@
+"""The flight loop, the same for every simulator: the simulator's state becomes INAV's sensors, INAV's outputs go back
+to the simulator's model."""
+import csv
+import importlib.util
+import os
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+from . import cli
+from . import osd as osdmod
+from . import faults as faultmod
+from . import msp
+from . import plans as planmod
+from . import priority
+from . import simframe as sf
+from .sensors import SensorModel
+from .site import restore_site, set_site
+from .sitl import Sitl
+
+ARMING_FLAGS = {2: "ARMED", 3: "WAS_EVER_ARMED", 4: "SIMULATOR_MODE_HITL", 5: "SIMULATOR_MODE_SITL", 6: "GEOZONE",
+                7: "FAILSAFE_SYSTEM", 8: "NOT_LEVEL", 9: "SENSORS_CALIBRATING", 10: "SYSTEM_OVERLOADED",
+                11: "NAVIGATION_UNSAFE", 12: "COMPASS_NOT_CALIBRATED", 13: "ACCELEROMETER_NOT_CALIBRATED",
+                14: "ARM_SWITCH", 15: "HARDWARE_FAILURE", 16: "BOXFAILSAFE", 18: "RC_LINK", 19: "THROTTLE", 20: "CLI",
+                21: "CMS_MENU", 22: "OSD_MENU", 23: "ROLLPITCH_NOT_CENTERED", 24: "SERVO_AUTOTRIM", 25: "OOM",
+                26: "INVALID_SETTING", 27: "PWM_OUTPUT_ERROR", 28: "NO_PREARM", 29: "DSHOT_BEEPER", 30: "LANDING_DETECTED"}
+
+LOG_COLUMNS = (["t", "physics_t", "phase", "armed", "lat", "lon", "alt_asl", "agl", "airspeed", "groundspeed",
+                "vn", "ve", "vd",
+                "roll", "pitch", "yaw", "ax", "ay", "az", "gx", "gy", "gz", "pressure", "baro_low_m", "new_gps",
+                "range_cm", "faults", "out_roll", "out_pitch", "out_yaw", "out_throttle", "rc_throttle",
+                "inav_roll", "inav_pitch", "inav_yaw"] + ["debug%d" % i for i in range(8)] + ["sim_channels"])
+
+
+class Console:
+    def __init__(self, quiet=False):
+        self.t0 = time.monotonic()
+        self.quiet = quiet
+
+    def __call__(self, text):
+        print("%7.1f %s" % (time.monotonic() - self.t0, text), flush=True)
+
+
+def wait_boot(link, log, up_s=4.0, wait_s=20.0):
+    """Wait until INAV has been up for up_s: its gyro calibrates for 2 s after boot, and in HITL INAV skips its gyro
+    update, calibration included, so HITL entered before then leaves it calibrating for good (never armable)."""
+    end = time.monotonic() + wait_s
+    while time.monotonic() < end:
+        d = link.request(msp.MSP2_INAV_MISC2, b"", 0.5)
+        if d and len(d) >= 4 and struct.unpack_from("<I", d)[0] >= up_s:
+            return True
+        time.sleep(0.2)
+    log("WARNING: INAV's uptime unknown (no MSP2_INAV_MISC2 answer)")
+    return False
+
+
+def wait_calibrated(link, log, up_s=15.0):
+    """A flight controller: its boot calibrations finished before HITL starts. In HITL INAV skips the gyro, baro,
+    accelerometer and compass updates, so a calibration still running then never ends (SENSORS_CALIBRATING for good).
+    Waits until INAV has been up for up_s at most: past that what is left (gravity on a board not level) finishes on
+    the simulator's data."""
+    while True:
+        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+        if st and len(st) >= 13 and not struct.unpack_from("<I", st, 9)[0] & (1 << 9):
+            return True
+        d = link.request(msp.MSP2_INAV_MISC2, b"", 0.5)
+        if not d or len(d) < 4 or struct.unpack_from("<I", d)[0] >= up_s:
+            log("INAV still calibrating %.0f s after its start: HITL begins anyway" % up_s)
+            return False
+        time.sleep(0.2)
+
+
+ARM_TIMEOUT_S = 60.0
+FEATURE_GPS = 1 << 7
+STALL_S = 0.02          # RealFlight sends a state every 3-4 ms
+
+
+def connect(o, log):
+    """The INAV to fly: a SITL started here, a SITL already running, or a flight controller. Returns (link, sitl)."""
+    sitl = None
+    if o.sitl:
+        sitl = Sitl(o.sitl, o.sitl_dir, o.sitl_port, log, o.sitl_wsl)
+        sitl.start()
+    try:
+        return _connect(o, log, sitl)
+    except BaseException:
+        if sitl and not o.keep_sitl:
+            sitl.stop()
+        raise
+
+
+def _connect(o, log, sitl):
+    target = sitl.target if sitl else (o.tcp or o.port)
+    configs = list(o.config or [])
+    if not o.port:
+        here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
+        if getattr(o, "osd", None):
+            # a flight controller has its own OSD; a SITL needs one configured to have a screen to send
+            configs.append(os.path.join(here, "osd_sitl.txt"))
+        if configs or sitl:
+            # a SITL's own GPS driver, without which it drops the simulated GPS (not on a SITL of yours, unless asked)
+            configs.insert(0, os.path.join(here, "sitl.txt"))
+    if configs:
+        # saved on a flight controller: its own configuration kept first
+        backup = "inav_diff_before_%s.txt" % time.strftime("%Y%m%d_%H%M%S") if o.port else None
+        lines = [line for path in configs for line in cli.read_lines(path)]
+        log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
+        refused = cli.apply(target, lines, o.baud, log, backup)
+        if backup:
+            log("the board's own configuration is in %s: paste it in INAV's CLI, then save, to put it back" % backup)
+        if refused and o.strict_config:
+            raise SystemExit("the configuration was not taken whole")
+        if sitl:
+            sitl.restarted()
+        else:
+            time.sleep(4.0)          # the board reboots after the save
+    link = None
+    end = time.monotonic() + 15.0
+    while link is None:
+        try:
+            link = msp.Link(target, o.baud)
+        except OSError:
+            if time.monotonic() > end:
+                raise
+            time.sleep(0.5)
+    wait_boot(link, log)
+    if o.port:
+        wait_calibrated(link, log)
+    st = link.request(msp.MSP2_INAV_STATUS, b"", 1.0)
+    if st and len(st) >= 2:
+        cycle = struct.unpack_from("<H", st)[0]
+        log("INAV answers, main loop %d us" % cycle)
+        if sitl and cycle > 2500:
+            log("WARNING: the SITL's loop runs at %.0f Hz (Windows' timer): see --sitl-wsl" % (1e6 / max(cycle, 1)))
+    else:
+        log("WARNING: no answer to MSP2_INAV_STATUS on %s" % target)
+    return link, sitl
+
+
+def is_armed(link):
+    st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+    return bool(st and len(st) >= 13 and struct.unpack_from("<I", st, 9)[0] & 4)
+
+
+class AttitudeCheck:
+    """A plan arms once INAV's attitude agrees with the simulator's, as a pilot waits on the ground after power-up: with
+    HITL_USE_IMU INAV estimates it from the simulated sensors, fast only in its first 20 s, and a multirotor armed on a
+    heading still off flies a growing spiral in position hold."""
+
+    def __init__(self, link, o):
+        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+        # no compass, or one turned on purpose: no heading to compare
+        self.heading = bool(st and len(st) >= 6 and struct.unpack_from("<H", st, 4)[0] & 4) and not o.mag_rotate
+        self.ready_at = self.off = None
+
+    def feed(self, sent, reply, t, log, name):
+        if self.ready_at is not None or sent is None:
+            return
+        self.off = [abs((a - b + 1800) % 3600 - 1800) / 10.0
+                    for a, b in zip(reply.attitude_dd, (sent.roll_dd, sent.pitch_dd, sent.yaw_dd))]
+        if self.off[0] <= 3 and self.off[1] <= 3 and (self.off[2] <= 5 or not self.heading):
+            self.ready_at = t
+            log("INAV's attitude agrees with %s's" % name)
+
+    def arm_switch(self, t):
+        """Up 2 s in every 3, from 3 s into the flight and once the attitude agrees."""
+        if self.ready_at is None:
+            return False
+        start = max(3.0, self.ready_at)
+        return t > start and (t - start) % 3 > 1
+
+    def why(self):
+        off = tuple(self.off or (0, 0, 0))
+        return "INAV's attitude %.0f/%.0f/%.0f deg off the simulator's (roll/pitch/heading)" % off
+
+
+def leave_hitl(link, last_frame, giving_rc, log, wait_s=5.0):
+    """Disarm first, then leave HITL: an armed INAV refuses the CLI and the eeprom writes that follow, and leaving
+    HITL alone leaves it armed (the SIM receiver keeps the arm switch where it was)."""
+    try:
+        if giving_rc and last_frame is not None:
+            last_frame.rc = [1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000]
+            last_frame.flags &= ~sf.FAILSAFE_TRIGGERED
+            end = time.monotonic() + wait_s
+            while time.monotonic() < end:
+                link.send(msp.MSP_SIMULATOR, last_frame.encode())
+                reply = sf.SimReply.decode(link.receive(msp.MSP_SIMULATOR, 0.05) or b"")
+                if reply and not reply.armed:
+                    break
+                time.sleep(0.01)
+            # pitch up closes the OSD's stats page: drawn without the simulated battery, it divides by zero cells,
+            # which kills a SITL
+            last_frame.rc[1] = 2000
+            end = time.monotonic() + 0.5
+            while time.monotonic() < end:
+                link.send(msp.MSP_SIMULATOR, last_frame.encode())
+                link.receive(msp.MSP_SIMULATOR, 0.05)
+                time.sleep(0.01)
+        link.send(msp.MSP_SIMULATOR, sf.LEAVE_HITL)
+        time.sleep(0.5)
+        if is_armed(link):
+            log("INAV is still armed: disarm it with the radio; settings and the diff cannot be saved while armed")
+            end = time.monotonic() + 30.0
+            while time.monotonic() < end and is_armed(link):
+                time.sleep(0.5)
+    except (OSError, ConnectionError):
+        pass
+
+
+def run(backend, o):
+    log = Console(o.quiet)
+    plan = planmod.build(o.plan, o.plan_params) if o.plan else None
+    schedule = faultmod.Schedule(faultmod.parse(o.fault))
+    font = None
+    if o.osd:
+        if importlib.util.find_spec("PySide6") is None:
+            log("OSD: PySide6 is not installed (pip install PySide6): no OSD this time")
+        else:
+            font = osdmod.find_font(o.osd_font, log)
+    logfile = writer = None
+    if o.log:
+        logfile = open(o.log, "w", newline="")
+        writer = csv.writer(logfile)
+        writer.writerow(LOG_COLUMNS)
+    link = sitl = overlay = osd_sock = saved_site = frame = None
+    screen = osdmod.Screen()
+    last_osd = 0.0
+
+    reply = None
+    motor_us = 1000
+    debug = [0] * 8
+    servos, motors = [], []
+    last_servo = last_status = 0.0
+    armed = False
+    armed_at = None
+    t0 = time.monotonic()
+    frames = missed = 0
+    report = t0
+    stalled_note = 0.0
+    last_state = t0
+    crashed = False
+    plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
+    try:
+        priority.set_priority(os.getpid())
+        # the simulator first, so its sensors reach INAV right after its boot: INAV settles its attitude fast only in
+        # its first 20 s, which on a real aircraft are spent on the ground
+        backend.start(log)
+        log("%s connected" % backend.name)
+        link, sitl = connect(o, log)
+        if sitl and not sitl.wsl:
+            priority.raise_all(sitl.pids(), log, "the SITL")
+        sensors = SensorModel(o)
+        check = AttitudeCheck(link, o)
+        need_motors, servo_hz = backend.needs()
+        hwnd = backend.window_handle() if font else None
+        if font and not hwnd:
+            log("OSD: %s's window not found, no OSD this time" % backend.name)
+        elif font:
+            overlay = subprocess.Popen([sys.executable, "-m", "inavsim.osd_overlay", "--port", str(o.osd_port),
+                                        "--font", font, "--hwnd", str(hwnd), "--parent", str(os.getpid())])
+            osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            log("OSD over the %s window (font %s)" % (backend.name, font))
+        t0 = report = last_state = time.monotonic()
+        truth = held = backend.wait_state(5.0)
+        if truth is not None and truth.crashed and hasattr(backend, "reset"):
+            # it can tip over while INAV is set up
+            backend.reset(log, "the model is lying crashed")
+            truth = held = backend.wait_state(5.0)
+        if truth is None:
+            raise SystemExit("no state from %s" % backend.name)
+        if o.site:
+            saved_site = set_site(link, truth, o.site[0], bool(o.site[1]) if len(o.site) > 1 else False, log,
+                                  o.site[2] if len(o.site) > 2 else 15.0)
+        while True:
+            now = time.monotonic()
+            t = now - t0
+            if o.duration and t > o.duration:
+                log("duration reached")
+                break
+            truth = backend.wait_state(STALL_S)
+            if truth is None:
+                if getattr(backend, "failed", None):
+                    log(backend.failed + ": the flight ends here")
+                    break
+                if now - last_state > 30:
+                    log("%s's physics has not moved for 30 s: the flight ends here" % backend.name)
+                    break
+                if now - last_state > 3 and now - stalled_note > 10:
+                    stalled_note = now
+                    log("%s's physics is not moving: a menu open, a crash, or the simulator paused" % backend.name)
+                # in HITL INAV keeps the last rates it was sent and integrates them for as long as the simulator
+                # stalls (58 deg of roll in 1.4 s, measured): its last state standing still instead
+                truth = held.still()
+            else:
+                last_state = now
+                held = truth
+            if truth.crashed and not crashed:
+                log("the model crashed")
+                crashed = True
+                if o.stop_on_crash or plan:
+                    break
+
+            rc, radio_lost, phase = None, False, ""
+            if plan:
+                rc, radio_lost, phase = planmod.sticks(plan, None if armed_at is None else t - armed_at,
+                                                       check.arm_switch(t), truth.agl, plan_memo)
+                if phase == "end":
+                    log("plan finished")
+                    break
+            elif o.rc == "sim":
+                rc = backend.rc()
+            active = schedule.active(now, None if armed_at is None else t - armed_at, debug[0], log)
+
+            frame = sensors.base_frame(truth, now)
+            info = sensors.apply(frame, truth, now, active, motor_us, armed)
+            frame.rc = rc
+            if radio_lost or "failsafe" in active:
+                frame.flags |= sf.FAILSAFE_TRIGGERED
+            wanted = {msp.MSP_SIMULATOR}
+            try:
+                # a reply that came late would pass for this frame's, and every frame after would be one behind
+                link.drain()
+                out = msp.request_v2(msp.MSP_SIMULATOR, frame.encode())
+                if need_motors:
+                    out += msp.request_v2(msp.MSP_MOTOR)
+                    wanted.add(msp.MSP_MOTOR)
+                if servo_hz and (servo_hz >= 1000 or now - last_servo >= 1.0 / servo_hz):
+                    last_servo = now
+                    out += msp.request_v2(msp.MSP_SERVO)
+                    wanted.add(msp.MSP_SERVO)
+                link.write(out)                 # one write, one TCP segment
+                got = link.receive_many(wanted, 0.05)
+            except (OSError, ConnectionError) as e:
+                log("INAV connection lost: %s" % e)
+                break
+            if msp.MSP_MOTOR in got:
+                motors = list(struct.unpack_from("<%dH" % (len(got[msp.MSP_MOTOR]) // 2), got[msp.MSP_MOTOR]))
+            if msp.MSP_SERVO in got:
+                servos = list(struct.unpack_from("<%dH" % (len(got[msp.MSP_SERVO]) // 2), got[msp.MSP_SERVO]))
+            reply = sf.SimReply.decode(got.get(msp.MSP_SIMULATOR, b""))
+            if reply is None:
+                missed += 1
+                continue
+            frames += 1
+            if osd_sock and screen.feed(got[msp.MSP_SIMULATOR][19:]) and now - last_osd >= 0.1:
+                last_osd = now
+                osd_sock.sendto(screen.pack(), ("127.0.0.1", o.osd_port))
+            armed = reply.armed
+            motor_us = reply.throttle_us
+            debug[reply.debug_index] = reply.debug_value
+            backend.set_outputs(reply, motors, servos)
+            check.feed(frame, reply, t, log, backend.name)
+
+            if armed and armed_at is None:
+                armed_at = t
+                log("armed" if check.ready_at is not None else "armed with " + check.why())
+            if plan and armed_at is None and t > 10 and now - last_status >= 10:
+                last_status = now
+                why = None
+                if check.ready_at is None:
+                    why = check.why()
+                else:
+                    d = link.request(msp.MSP2_INAV_STATUS, b"", 0.1)
+                    if d and len(d) >= 13:
+                        flags = struct.unpack_from("<I", d, 9)[0]
+                        why = "arming flags: " + " ".join(ARMING_FLAGS.get(i, str(i))
+                                                          for i in range(32) if flags >> i & 1)
+                        if o.port and "NAVIGATION_UNSAFE" in why:
+                            f = link.request(msp.MSP_FEATURE, b"", 0.1)
+                            if f and len(f) >= 4 and not struct.unpack_from("<I", f)[0] & FEATURE_GPS:
+                                why += (" (INAV turned its GPS feature off at boot, so it ignores the simulated GPS: "
+                                        "give the GPS function to a serial port, or set gps_provider = MSP)")
+                if why:
+                    if t > ARM_TIMEOUT_S:
+                        log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, why))
+                        break
+                    log("not armed, %s" % why)
+            if writer:
+                writer.writerow(["%.3f" % t, "%.4f" % truth.time, phase, int(armed), "%.7f" % (frame.lat / 1e7),
+                                 "%.7f" % (frame.lon / 1e7), "%.2f" % truth.alt_asl,
+                                 "" if truth.agl is None else "%.2f" % truth.agl,
+                                 "" if truth.airspeed is None else "%.2f" % truth.airspeed, "%.2f" % truth.groundspeed,
+                                 "%.3f" % truth.vel_ned[0], "%.3f" % truth.vel_ned[1], "%.3f" % truth.vel_ned[2],
+                                 frame.roll_dd, frame.pitch_dd, frame.yaw_dd] + ["%.0f" % v for v in frame.acc_mg]
+                                + ["%.1f" % v for v in frame.gyro_dps]
+                                + ["%.0f" % frame.pressure_pa, "%.2f" % info["baro_low_m"], info["new_gps"],
+                                   info["range_cm"], "+".join(active), reply.roll, reply.pitch, reply.yaw,
+                                   reply.throttle, rc[2] if rc else ""] + list(reply.attitude_dd) + debug
+                                + [" ".join("%.2f" % c for c in getattr(backend, "last_channels", []))])
+            if now - report >= 10 and not o.quiet:
+                log("%-14s INAV %.0f frames/s (%d missed), %s, %s m over the ground, %.1f m/s"
+                    % (phase or ("armed" if armed else "disarmed"), frames / (now - report), missed, backend.stats(),
+                       "?" if truth.agl is None else "%.1f" % truth.agl,
+                       truth.airspeed if truth.airspeed is not None else truth.groundspeed))
+                frames = missed = 0
+                report = now
+            if plan and armed_at is not None and not armed and t - armed_at > 5:
+                log("disarmed")
+                break
+    except KeyboardInterrupt:
+        log("stopped")
+    finally:
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            _cleanup(o, log, backend, link, sitl, frame, plan, saved_site, overlay, logfile)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+    return 2 if crashed else 0
+
+
+def _step(log, what, fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:          # one failing step must not keep the others from running
+        log("%s: %s" % (what, e))
+
+
+def _cleanup(o, log, backend, link, sitl, frame, plan, saved_site, overlay, logfile):
+    if link:
+        _step(log, "leaving HITL", leave_hitl, link, frame, bool(plan) or o.rc == "sim", log)
+        if saved_site:
+            _step(log, "site: could not put the board's own back, set safehome 1 and its approach again",
+                  restore_site, link, saved_site, log)
+        if o.save_diff:
+            # last: the save restarts the board
+            _step(log, "diff not read", _save_diff, link, o.save_diff, log)
+        _step(log, "closing INAV's link", link.close)
+    _step(log, "closing %s" % backend.name, backend.close)
+    if overlay:
+        _step(log, "closing the OSD", overlay.terminate)
+    if logfile:
+        _step(log, "closing the log", logfile.close)
+    if sitl and not o.keep_sitl:
+        _step(log, "stopping the SITL", sitl.stop)
+
+
+def _save_diff(link, path, log):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(cli.diff(link, "diff"))
+    log("diff saved in %s (and on the board)" % path)

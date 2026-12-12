@@ -1,0 +1,4 @@
+# Applied to every SITL the tool configures: the SITL's own GPS driver, which takes the simulated GPS.
+# Never on a flight controller: a board built without it (all but the SITL) turns its GPS feature off at boot, and
+# with it the simulated GPS of HITL.
+set gps_provider = FAKE

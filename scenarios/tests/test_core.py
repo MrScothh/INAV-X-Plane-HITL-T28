@@ -268,6 +268,59 @@ class Still(unittest.TestCase):
             self.assertAlmostEqual(a, b, 6)
 
 
+class Feed(unittest.TestCase):
+    def test_stall_sends_the_last_state_standing_still(self):
+        from inavsim import runner
+        states, timeouts, clock = [truth(time=1.0), None, None, truth(time=1.1)], [], [0.0]
+
+        class Backend:
+            def wait_state(self, timeout):
+                timeouts.append(timeout)
+                clock[0] += 0.004 if states[0] is not None else timeout
+                return states.pop(0)
+        feed = runner.StateFeed(Backend(), truth(time=0.9), 0.0)
+        got = [feed.next(lambda: clock[0]) for _ in range(4)]
+        self.assertEqual([stalled for _, stalled in got], [False, True, True, False])
+        self.assertEqual(got[1][0].gyro_dps, (0.0, 0.0, 0.0))
+        self.assertEqual((got[1][0].time, got[3][0].time), (1.0, 1.1))
+        self.assertEqual(timeouts[0], runner.STALL_S)
+
+    def test_a_slower_simulator_is_not_a_stalled_one(self):
+        from inavsim import runner
+        clock, due = [0.0], [0.025]
+
+        class Backend:
+            def wait_state(self, timeout):       # a state every 25 ms, slower than the first threshold of 20
+                if clock[0] + timeout < due[0]:
+                    clock[0] += timeout
+                    return None
+                clock[0] = due[0]
+                due[0] += 0.025
+                return truth()
+        feed = runner.StateFeed(Backend(), truth(), 0.0)
+        got = [feed.next(lambda: clock[0])[1] for _ in range(400)]
+        self.assertTrue(any(got[:10]))
+        self.assertFalse(any(got[-200:]))
+
+    def test_no_new_fix_while_stalled(self):
+        m = SensorModel(options())
+        self.assertFalse(m.base_frame(truth(), 10.0, gps=False).flags & sf.HAS_NEW_GPS_DATA)
+        self.assertTrue(m.base_frame(truth(), 10.0).flags & sf.HAS_NEW_GPS_DATA)
+
+
+class ProxyOptions(unittest.TestCase):
+    def test_faults_without_a_plan(self):
+        from inavsim import faults
+        from inavsim.backends.xplane import check_options
+        o = argparse.Namespace(sitl=None, sitl_port=5770, plugin_port=5760, tcp=None)
+        check_options(o, None, faults.parse(["gps_lost@60"]))           # a manual flight with a fault: fine
+        with self.assertRaises(SystemExit):
+            check_options(o, None, faults.parse(["failsafe@20"]))      # failsafe acts on a plan's sticks
+        with self.assertRaises(SystemExit):
+            check_options(argparse.Namespace(sitl=None, sitl_port=5770, plugin_port=5760, tcp="127.0.0.1:5760"),
+                          None, [])
+
+
 class AttitudeCheck(unittest.TestCase):
     def check(self, sensors, mag_rotate=0.0):
         from inavsim import runner

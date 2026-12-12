@@ -145,6 +145,26 @@ def is_armed(link):
     return bool(st and len(st) >= 13 and struct.unpack_from("<I", st, 9)[0] & 4)
 
 
+class StateFeed:
+    """The simulator's states as they come; while its physics stalls, the last one standing still: in HITL INAV keeps
+    the last rates it was sent and integrates them as long as the stall lasts (58 deg of roll in 1.4 s, measured)."""
+
+    def __init__(self, backend, first, now):
+        self.backend, self.held, self.last_new = backend, first, now
+        self.interval = STALL_S / 4          # between new states, averaged: a slower simulator is not a stalled one
+
+    def next(self, clock=time.monotonic):
+        """(state, stalled)"""
+        truth = self.backend.wait_state(max(STALL_S, 4 * self.interval))
+        now = clock()
+        if truth is None:
+            return self.held.still(), True
+        if now - self.last_new < 1.0:
+            self.interval += 0.05 * (now - self.last_new - self.interval)
+        self.last_new, self.held = now, truth
+        return truth, False
+
+
 class AttitudeCheck:
     """A plan arms once INAV's attitude agrees with the simulator's, as a pilot waits on the ground after power-up: with
     HITL_USE_IMU INAV estimates it from the simulated sensors, fast only in its first 20 s, and a multirotor armed on a
@@ -240,7 +260,7 @@ def run(backend, o):
     frames = missed = 0
     report = t0
     stalled_note = 0.0
-    last_state = t0
+    result = 0
     crashed = False
     plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
     try:
@@ -263,14 +283,15 @@ def run(backend, o):
                                         "--font", font, "--hwnd", str(hwnd), "--parent", str(os.getpid())])
             osd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
             log("OSD over the %s window (font %s)" % (backend.name, font))
-        t0 = report = last_state = time.monotonic()
-        truth = held = backend.wait_state(5.0)
+        t0 = report = time.monotonic()
+        truth = backend.wait_state(5.0)
         if truth is not None and truth.crashed and hasattr(backend, "reset"):
             # it can tip over while INAV is set up
             backend.reset(log, "the model is lying crashed")
-            truth = held = backend.wait_state(5.0)
+            truth = backend.wait_state(5.0)
         if truth is None:
             raise SystemExit("no state from %s" % backend.name)
+        feed = StateFeed(backend, truth, time.monotonic())
         if o.site:
             saved_site = set_site(link, truth, o.site[0], bool(o.site[1]) if len(o.site) > 1 else False, log,
                                   o.site[2] if len(o.site) > 2 else 15.0)
@@ -280,23 +301,19 @@ def run(backend, o):
             if o.duration and t > o.duration:
                 log("duration reached")
                 break
-            truth = backend.wait_state(STALL_S)
-            if truth is None:
+            truth, stalled = feed.next()
+            if stalled:
                 if getattr(backend, "failed", None):
                     log(backend.failed + ": the flight ends here")
+                    result = 1
                     break
-                if now - last_state > 30:
+                if now - feed.last_new > 30:
                     log("%s's physics has not moved for 30 s: the flight ends here" % backend.name)
+                    result = 1
                     break
-                if now - last_state > 3 and now - stalled_note > 10:
+                if now - feed.last_new > 3 and now - stalled_note > 10:
                     stalled_note = now
                     log("%s's physics is not moving: a menu open, a crash, or the simulator paused" % backend.name)
-                # in HITL INAV keeps the last rates it was sent and integrates them for as long as the simulator
-                # stalls (58 deg of roll in 1.4 s, measured): its last state standing still instead
-                truth = held.still()
-            else:
-                last_state = now
-                held = truth
             if truth.crashed and not crashed:
                 log("the model crashed")
                 crashed = True
@@ -314,7 +331,7 @@ def run(backend, o):
                 rc = backend.rc()
             active = schedule.active(now, None if armed_at is None else t - armed_at, debug[0], log)
 
-            frame = sensors.base_frame(truth, now)
+            frame = sensors.base_frame(truth, now, gps=not stalled)
             info = sensors.apply(frame, truth, now, active, motor_us, armed)
             frame.rc = rc
             if radio_lost or "failsafe" in active:
@@ -335,6 +352,7 @@ def run(backend, o):
                 got = link.receive_many(wanted, 0.05)
             except (OSError, ConnectionError) as e:
                 log("INAV connection lost: %s" % e)
+                result = 1
                 break
             if msp.MSP_MOTOR in got:
                 motors = list(struct.unpack_from("<%dH" % (len(got[msp.MSP_MOTOR]) // 2), got[msp.MSP_MOTOR]))
@@ -376,6 +394,7 @@ def run(backend, o):
                 if why:
                     if t > ARM_TIMEOUT_S:
                         log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, why))
+                        result = 1
                         break
                     log("not armed, %s" % why)
             if writer:
@@ -402,13 +421,14 @@ def run(backend, o):
                 break
     except KeyboardInterrupt:
         log("stopped")
+        result = 1
     finally:
         previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             _cleanup(o, log, backend, link, sitl, frame, plan, saved_site, overlay, logfile)
         finally:
             signal.signal(signal.SIGINT, previous)
-    return 2 if crashed else 0
+    return 2 if crashed else result
 
 
 def _step(log, what, fn, *args):

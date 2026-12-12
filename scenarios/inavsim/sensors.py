@@ -62,11 +62,12 @@ class SensorModel:
         self.baro_noise = 0.0
         self.baro_noise_t = None
 
-    def base_frame(self, truth, now):
+    def base_frame(self, truth, now, gps=True):
+        """gps: a new fix may go with it (not while the simulator stalls: the same position, an old velocity)"""
         f = sf.SimFrame()
         # INAV takes the frame's voltage only with SIMULATE_BATTERY: without it a SITL has no battery (no cells)
         f.flags = sf.ENABLE | sf.MUTE_BEEPER | sf.SIMULATE_BATTERY
-        if now - self.last_gps >= GPS_PERIOD_S:
+        if gps and now - self.last_gps >= GPS_PERIOD_S:
             self.last_gps = now
             f.flags |= sf.HAS_NEW_GPS_DATA
         f.lat, f.lon = round(truth.lat * 1e7), round(truth.lon * 1e7)

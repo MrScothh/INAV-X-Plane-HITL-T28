@@ -40,8 +40,8 @@ LOCAL_HOSTS = ("127.0.0.1", "localhost", "0.0.0.0")
 
 LOG_COLUMNS = (["t", "sim_t", "phase", "armed", "lat", "lon", "alt_asl", "agl", "airspeed", "roll", "pitch", "yaw",
                 "ax", "ay", "az", "gx", "gy", "gz", "pressure", "baro_low_m", "new_gps", "range_cm", "faults",
-                "out_roll", "out_pitch", "out_yaw", "out_throttle", "rc_throttle", "inav_roll", "inav_pitch", "inav_yaw"]
-               + ["debug%d" % i for i in range(8)]
+                "out_roll", "out_pitch", "out_yaw", "out_throttle", "rc_throttle", "inav_roll", "inav_pitch",
+                "inav_yaw"] + ["debug%d" % i for i in range(8)]
                + ["inav_alt_cm", "inav_vz_cms", "inav_baro_alt_cm", "nav_mode", "nav_state"])
 MSP_ALTITUDE = 109
 MSP_NAV_STATUS = 121
@@ -58,6 +58,7 @@ class XPlaneUdp:
         self.sock.bind(("0.0.0.0", 0))
         self.sock.setblocking(False)
         self.values = [0.0] * len(DATAREFS)
+        self.got = set()            # the values X-Plane has sent at least once
         self.seen = 0.0
 
     def subscribe(self, hz=20):
@@ -86,6 +87,7 @@ class XPlaneUdp:
                     i, v = struct.unpack_from("<if", d, k)
                     if 0 <= i < len(self.values):
                         self.values[i] = v
+                        self.got.add(i)
 
     def close(self):
         for i, name in enumerate(DATAREFS):
@@ -94,7 +96,7 @@ class XPlaneUdp:
 
     def wait_seen(self, wait_s):
         end = time.monotonic() + wait_s
-        while not self.seen and time.monotonic() < end:
+        while len(self.got) < len(DATAREFS) and time.monotonic() < end:
             self.poll()
             time.sleep(0.05)
         return bool(self.seen)
@@ -136,8 +138,8 @@ def standing_still(frame):
     frame.flags &= ~sf.HAS_NEW_GPS_DATA
     return frame
 
-def run(o):
-    log = Console(o.quiet)
+def check_options(o, plan, faults):
+    """What the proxy cannot fly: SystemExit with the reason."""
     if o.sitl and o.sitl_port == o.plugin_port:
         raise SystemExit("--sitl-port and --plugin-port are the same: give the SITL another port, e.g. --sitl-port 5770")
     if o.tcp:
@@ -145,11 +147,16 @@ def run(o):
         if host in LOCAL_HOSTS and port.isdigit() and int(port) == o.plugin_port:
             raise SystemExit("--tcp %s is the plugin's own port: start that SITL on another one (--tcpbaseport=5770)"
                              % o.tcp)
-    plan = planmod.build(o.plan, o.plan_params) if o.plan else None
-    faults = faultmod.parse(o.fault)
-    if not plan and any(name == "failsafe" for name, *_ in faults):
+    if not plan and any(f.name == "failsafe" for f in faults):
         raise SystemExit("--fault failsafe needs --plan: the plugin sends no radio, the failsafe flag acts on the "
                          "sticks of a plan")
+
+
+def run(o):
+    log = Console(o.quiet)
+    plan = planmod.build(o.plan, o.plan_params) if o.plan else None
+    faults = faultmod.parse(o.fault)
+    check_options(o, plan, faults)
     schedule = faultmod.Schedule(faults)
     if o.current_sensor:
         log("--current-sensor ignored: the plugin's frames carry no current")
@@ -246,7 +253,8 @@ def run(o):
             log("WARNING: X-Plane does not answer on its UDP port (%s:49000)" % o.xplane_host)
         if plan:
             if seen:
-                xplane_before = {i: xp.values[i] for i in CHANGED_FOR_A_PLAN}
+                # only what X-Plane has sent: a value not in yet would be put back as 0
+                xplane_before = {i: xp.values[i] for i in CHANGED_FOR_A_PLAN if i in xp.got}
             # the plugin's yoke goes through X-Plane's stability augmentation unless it is off; out of pause, brakes off
             for i in (AUG_PITCH, AUG_ROLL, AUG_HEADING, BRAKE):
                 xp.dref(DATAREFS[i], 0.0)
@@ -262,6 +270,8 @@ def run(o):
             truth = Truth(time=v[SIMTIME], lat=v[LAT], lon=v[LON], alt_asl=v[ELEV], yaw_dd=round(v[PSI] * 10) % 3600)
             saved_site = set_site(link, truth, o.site[0], bool(o.site[1]) if len(o.site) > 1 else False, log,
                                   o.site[2] if len(o.site) > 2 else 15.0)
+        elif o.site:
+            log("--site ignored: X-Plane's position is unknown (no answer on its UDP port)")
         log("waiting for the plugin on %s:%d (Link > Connect to SITL > UART1)" % (o.plugin_host, o.plugin_port))
         if not o.no_connect:
             xp.command("inav_hitl/disconnect")
@@ -325,7 +335,8 @@ def run(o):
             if pending is not None and (not in_flight or now - sent_at >= 0.2):
                 send(pending, now)
                 pending = None
-            elif last_payload and not in_flight and now - last_plugin_at > XP_STALL_S and now - sent_at >= 0.02:
+            elif (last_payload and (not in_flight or now - sent_at >= 0.2) and now - last_plugin_at > XP_STALL_S
+                  and now - sent_at >= 0.02):
                 # X-Plane stalled: in HITL INAV keeps the last rates it was sent and integrates them meanwhile
                 send(standing_still(sf.SimFrame.decode(last_payload)), now)
             for version, direction, cmd, payload, raw in from_inav.feed(link.read()):

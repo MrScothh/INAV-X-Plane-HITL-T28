@@ -71,7 +71,8 @@ def _autotune(p):
     moves = [("roll right", 2000, 1500, 1500, 0.8), ("roll left", 1000, 1500, 1500, 0.8),
              ("pitch up", 1500, 1000, 1500, 0.6), ("pitch down", 1500, 2000, 1500, 0.4),
              ("yaw right", 1500, 1500, 2000, 0.8), ("yaw left", 1500, 1500, 1000, 0.8)]
-    guard = {"mode": "angle", "autotune": True, "keep_agl": (p["tune_min_agl"], p["tune_min_agl"] + 25)}
+    guard = {"mode": "angle", "autotune": True,
+             "keep_agl": (p["tune_min_agl"], p["tune_min_agl"] + 25, p["climb_throttle"])}
     for _ in range(int(p.get("autotune_rounds", 8))):
         # height back between rounds, with the sticks under fw_autotune_min_stick
         for name, roll, pitch, yaw, hold in moves:
@@ -144,12 +145,13 @@ def _value(v, t):
 
 
 def sticks(plan, since_arming, arm_switch_up, agl=None, memo=None):
-    """(channels, radio lost, phase) at since_arming seconds (None: not armed yet). agl and memo (a dict kept by the
-    caller) serve the steps with keep_agl (low, high): under low the plan climbs until high."""
+    """(channels, radio lost, phase) at since_arming seconds (None: not armed yet), for a plan from build(). agl and
+    memo (a dict kept by the caller) serve the steps with keep_agl (low, high, throttle): under low the plan climbs
+    until high."""
     if since_arming is None:
         # disarmed in ANGLE, gear down; the arm switch is cycled until the board arms, since a switch raised while
         # something else blocked arming must come down again before the board takes it
-        return ([1500, 1500, 1000, 1500, 2000 if arm_switch_up else 1000, 1000, plan[0][6].get("ch7", 1000), 1000],
+        return ([1500, 1500, 1000, 1500, 2000 if arm_switch_up else 1000, 1000, plan[0][6]["ch7"], 1000],
                 False, "arming")
     k = max(i for i, step in enumerate(plan) if step[0] <= since_arming)
     start, phase, roll, pitch, throttle, yaw, extra = plan[k]
@@ -162,9 +164,8 @@ def sticks(plan, since_arming, arm_switch_up, agl=None, memo=None):
             memo["climbing"] = False
         if memo.get("climbing"):
             phase, roll, pitch, yaw = "height back", 1600, DEFAULTS_CLIMB_PITCH, 1500
-            throttle = memo.get("climb_throttle", 1750)
+            throttle = keep[2]
     mode = MODE[extra.get("mode", "angle")]
-    ch7 = extra.get("ch7", 2000 if extra.get("gear_up") else 1000)
     ch8 = 2000 if extra.get("rth") else 1500 if extra.get("autotune") else 1000
-    return ([_value(roll, t), _value(pitch, t), _value(throttle, t), _value(yaw, t), 2000, mode, ch7, ch8],
+    return ([_value(roll, t), _value(pitch, t), _value(throttle, t), _value(yaw, t), 2000, mode, extra["ch7"], ch8],
             bool(extra.get("failsafe")), phase)

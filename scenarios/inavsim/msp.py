@@ -146,12 +146,6 @@ def request_v2(cmd, payload=b""):
     return b"$X<" + head + bytes([crc8_dvb_s2(head)])
 
 
-def frame_v2(direction, cmd, payload):
-    """A raw MSPv2 frame; direction b"<" to the board, b">" from it."""
-    head = struct.pack("<BHH", 0, cmd, len(payload)) + payload
-    return b"$X" + direction + head + bytes([crc8_dvb_s2(head)])
-
-
 class Splitter:
     """MSP v1 and v2 frames out of a byte stream, kept raw so they can be passed on unchanged:
     (version, direction, cmd, payload, raw)."""

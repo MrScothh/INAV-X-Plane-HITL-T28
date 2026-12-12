@@ -36,8 +36,7 @@ class Truth:
 
     def still(self):
         """This state with nothing moving: no rotation, gravity alone on the accelerometer."""
-        q = geo.quaternion_from_rpy(self.roll_dd, self.pitch_dd, self.yaw_dd)
-        return replace(self, gyro_dps=(0.0, 0.0, 0.0), acc_mg=tuple(geo.earth_to_body((0.0, 0.0, 1000.0), q)))
+        return replace(self, gyro_dps=(0.0, 0.0, 0.0), acc_mg=geo.gravity_mg(self.roll_dd, self.pitch_dd, self.yaw_dd))
 
 
 # Noise measured on a 1.2 m T-28 (5-60 Hz band of the filtered sensors): at 1000 us and per 100 us of throttle more

@@ -30,6 +30,12 @@ def set_site(link, truth, distance_m, right_circuit=False, log=print, approach_a
     return old_home, old_approach
 
 
+def set_site_option(link, truth, site, log=print):
+    """set_site with --site M[,SIDE[,ALT]] as the option gives it."""
+    return set_site(link, truth, site[0], bool(site[1]) if len(site) > 1 else False, log,
+                    site[2] if len(site) > 2 else APPROACH_ALT_M)
+
+
 def restore_site(link, saved, log=print):
     old_home, old_approach = saved
     # the safehome first: setting it resets its approach

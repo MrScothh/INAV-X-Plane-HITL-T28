@@ -8,6 +8,7 @@ import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 from . import cli
@@ -18,7 +19,7 @@ from . import plans as planmod
 from . import priority
 from . import simframe as sf
 from .sensors import SensorModel
-from .site import restore_site, set_site
+from .site import restore_site, set_site_option
 from .sitl import Sitl
 
 ARMING_FLAGS = {2: "ARMED", 3: "WAS_EVER_ARMED", 4: "SIMULATOR_MODE_HITL", 5: "SIMULATOR_MODE_SITL", 6: "GEOZONE",
@@ -75,6 +76,8 @@ def wait_calibrated(link, log, up_s=15.0):
 
 ARM_TIMEOUT_S = 60.0
 FEATURE_GPS = 1 << 7
+GPS_FEATURE_OFF = ("INAV turned its GPS feature off at boot, so it ignores the simulated GPS: give the GPS function "
+                   "to a serial port, or set gps_provider = MSP")
 STALL_S = 0.02          # RealFlight sends a state every 3-4 ms
 
 
@@ -140,6 +143,19 @@ def _connect(o, log, sitl):
     return link, sitl
 
 
+def raise_sitl(sitl, log):
+    """A SITL on Windows at high priority, in the background: finding its processes takes PowerShell 1-2 s, which
+    would hold its first frames back."""
+    if sitl and not sitl.wsl:
+        threading.Thread(target=lambda: priority.raise_all(sitl.pids(), log, "the SITL"), daemon=True).start()
+
+
+def arming_flags(status):
+    """INAV's arming flags in an MSP2_INAV_STATUS reply, as text."""
+    flags = struct.unpack_from("<I", status, 9)[0]
+    return "arming flags: " + " ".join(ARMING_FLAGS.get(i, str(i)) for i in range(32) if flags >> i & 1)
+
+
 def is_armed(link):
     st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
     return bool(st and len(st) >= 13 and struct.unpack_from("<I", st, 9)[0] & 4)
@@ -170,20 +186,21 @@ class AttitudeCheck:
     HITL_USE_IMU INAV estimates it from the simulated sensors, fast only in its first 20 s, and a multirotor armed on a
     heading still off flies a growing spiral in position hold."""
 
-    def __init__(self, link, o):
+    def __init__(self, link, o, log, name):
+        self.log, self.name = log, name
         st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
         # no compass, or one turned on purpose: no heading to compare
         self.heading = bool(st and len(st) >= 6 and struct.unpack_from("<H", st, 4)[0] & 4) and not o.mag_rotate
         self.ready_at = self.off = None
 
-    def feed(self, sent, reply, t, log, name):
+    def feed(self, sent, reply, t):
         if self.ready_at is not None or sent is None:
             return
         self.off = [abs((a - b + 1800) % 3600 - 1800) / 10.0
                     for a, b in zip(reply.attitude_dd, (sent.roll_dd, sent.pitch_dd, sent.yaw_dd))]
         if self.off[0] <= 3 and self.off[1] <= 3 and (self.off[2] <= 5 or not self.heading):
             self.ready_at = t
-            log("INAV's attitude agrees with %s's" % name)
+            self.log("INAV's attitude agrees with %s's" % self.name)
 
     def arm_switch(self, t):
         """Up 2 s in every 3, from 3 s into the flight and once the attitude agrees."""
@@ -191,6 +208,10 @@ class AttitudeCheck:
             return False
         start = max(3.0, self.ready_at)
         return t > start and (t - start) % 3 > 1
+
+    def armed(self):
+        """The log line for arming: with how far INAV's attitude was off, if a pilot armed before it agreed."""
+        return "armed" if self.ready_at is not None else "armed with " + self.why()
 
     def why(self):
         off = tuple(self.off or (0, 0, 0))
@@ -262,7 +283,7 @@ def run(backend, o):
     stalled_note = 0.0
     result = 0
     crashed = False
-    plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
+    plan_memo = {}
     try:
         priority.set_priority(os.getpid())
         # the simulator first, so its sensors reach INAV right after its boot: INAV settles its attitude fast only in
@@ -270,10 +291,9 @@ def run(backend, o):
         backend.start(log)
         log("%s connected" % backend.name)
         link, sitl = connect(o, log)
-        if sitl and not sitl.wsl:
-            priority.raise_all(sitl.pids(), log, "the SITL")
+        raise_sitl(sitl, log)
         sensors = SensorModel(o)
-        check = AttitudeCheck(link, o)
+        check = AttitudeCheck(link, o, log, backend.name)
         need_motors, servo_hz = backend.needs()
         hwnd = backend.window_handle() if font else None
         if font and not hwnd:
@@ -293,8 +313,7 @@ def run(backend, o):
             raise SystemExit("no state from %s" % backend.name)
         feed = StateFeed(backend, truth, time.monotonic())
         if o.site:
-            saved_site = set_site(link, truth, o.site[0], bool(o.site[1]) if len(o.site) > 1 else False, log,
-                                  o.site[2] if len(o.site) > 2 else 15.0)
+            saved_site = set_site_option(link, truth, o.site, log)
         while True:
             now = time.monotonic()
             t = now - t0
@@ -370,11 +389,11 @@ def run(backend, o):
             motor_us = reply.throttle_us
             debug[reply.debug_index] = reply.debug_value
             backend.set_outputs(reply, motors, servos)
-            check.feed(frame, reply, t, log, backend.name)
+            check.feed(frame, reply, t)
 
             if armed and armed_at is None:
                 armed_at = t
-                log("armed" if check.ready_at is not None else "armed with " + check.why())
+                log(check.armed())
             if plan and armed_at is None and t > 10 and now - last_status >= 10:
                 last_status = now
                 why = None
@@ -383,14 +402,11 @@ def run(backend, o):
                 else:
                     d = link.request(msp.MSP2_INAV_STATUS, b"", 0.1)
                     if d and len(d) >= 13:
-                        flags = struct.unpack_from("<I", d, 9)[0]
-                        why = "arming flags: " + " ".join(ARMING_FLAGS.get(i, str(i))
-                                                          for i in range(32) if flags >> i & 1)
+                        why = arming_flags(d)
                         if o.port and "NAVIGATION_UNSAFE" in why:
                             f = link.request(msp.MSP_FEATURE, b"", 0.1)
                             if f and len(f) >= 4 and not struct.unpack_from("<I", f)[0] & FEATURE_GPS:
-                                why += (" (INAV turned its GPS feature off at boot, so it ignores the simulated GPS: "
-                                        "give the GPS function to a serial port, or set gps_provider = MSP)")
+                                why += " (%s)" % GPS_FEATURE_OFF
                 if why:
                     if t > ARM_TIMEOUT_S:
                         log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, why))

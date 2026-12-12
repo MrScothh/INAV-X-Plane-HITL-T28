@@ -63,7 +63,7 @@ class Sitl:
                    to_wsl_path(self.exe, self.wsl)] + args
         else:
             cmd = [self.exe] + args
-        left = self._pids()
+        left = self.pids()
         if left:
             # a run stopped hard leaves its SITL: same folder, same eeprom, so it is ours to stop
             self.log("a SITL left by an earlier run in %s: stopping it (PID %s)" % (self.workdir, ", ".join(map(str, left))))
@@ -96,7 +96,7 @@ class Sitl:
             if self._port_open():
                 time.sleep(0.5)
                 return
-            if self.proc and self.proc.poll() is not None and not self._pids():
+            if self.proc and self.proc.poll() is not None and not self.pids():
                 break
             time.sleep(0.2)
         sys.exit("the SITL did not open TCP port %d (see %s)" % (self.port, os.path.join(self.workdir, "sitl.log")))
@@ -109,9 +109,6 @@ class Sitl:
         self.wait_ready(wait_s)
 
     def pids(self):
-        return self._pids()
-
-    def _pids(self):
         """Every process of this SITL, its restarts included: the ones started with our eeprom path."""
         key = "--path=" + self.eeprom
         if self.wsl:
@@ -143,7 +140,7 @@ class Sitl:
         return [p for p in pids if p != os.getpid()]
 
     def stop(self):
-        self._kill(self._pids())
+        self._kill(self.pids())
         if self.proc:
             try:
                 self.proc.kill()

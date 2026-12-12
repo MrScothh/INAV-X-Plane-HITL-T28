@@ -52,3 +52,8 @@ def earth_to_body(v_ned, q):
     conj = (q[0], -q[1], -q[2], -q[3])
     r = quaternion_multiply(quaternion_multiply(conj, vq), q)
     return r[1], r[2], r[3]
+
+
+def gravity_mg(roll_dd, pitch_dd, yaw_dd):
+    """What an accelerometer standing still at this attitude reads [mg]."""
+    return tuple(earth_to_body((0.0, 0.0, 1000.0), quaternion_from_rpy(roll_dd, pitch_dd, yaw_dd)))

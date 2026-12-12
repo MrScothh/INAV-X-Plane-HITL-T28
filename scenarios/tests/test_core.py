@@ -1,4 +1,4 @@
-"""python -m unittest discover tests"""
+"""The core's tests, the same file in both repositories (python -m unittest discover tests)."""
 import argparse
 import struct
 import unittest
@@ -115,12 +115,23 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(rc), 8)
             self.assertEqual(rc[4], 2000)             # armed: the switch stays up
 
+    def test_autotune_climbs_back_with_the_plans_throttle(self):
+        plan = plans.build("autotune", {"climb_throttle": 1650, "gear_up_ch7": 1000})
+        t = next(s[0] for s in plan if s[6].get("autotune")) + 0.1
+        memo = {}
+        rc, _, phase = plans.sticks(plan, t, False, 30.0, memo)          # under tune_min_agl: climbs back
+        self.assertEqual((phase, rc[2], rc[6], rc[7]), ("height back", 1650, 1000, 1500))
+        rc, _, phase = plans.sticks(plan, t, False, 70.0, memo)          # still under 60 + 25: keeps climbing
+        self.assertEqual(phase, "height back")
+        rc, _, phase = plans.sticks(plan, t, False, 90.0, memo)
+        self.assertNotEqual(phase, "height back")
+
 
 
 class Proxy(unittest.TestCase):
     def test_splitter_keeps_frames_whole(self):
         from inavsim import msp
-        a = msp.frame_v2(b"<", msp.MSP_SIMULATOR, b"\x02\x01" + bytes(60))
+        a = msp.request_v2(msp.MSP_SIMULATOR, b"\x02\x01" + bytes(60))
         b = b"$M<\x00\x65\x65"
         s = msp.Splitter()
         out = s.feed(b"junk" + a[:7]) + s.feed(a[7:] + b)
@@ -215,6 +226,45 @@ class Osd(unittest.TestCase):
         self.assertEqual(set(g[1]), {1})
 
 
+class Feed(unittest.TestCase):
+    def test_stall_sends_the_last_state_standing_still(self):
+        from inavsim import runner
+        states, timeouts, clock = [truth(time=1.0), None, None, truth(time=1.1)], [], [0.0]
+
+        class Backend:
+            def wait_state(self, timeout):
+                timeouts.append(timeout)
+                clock[0] += 0.004 if states[0] is not None else timeout
+                return states.pop(0)
+        feed = runner.StateFeed(Backend(), truth(time=0.9), 0.0)
+        got = [feed.next(lambda: clock[0]) for _ in range(4)]
+        self.assertEqual([stalled for _, stalled in got], [False, True, True, False])
+        self.assertEqual(got[1][0].gyro_dps, (0.0, 0.0, 0.0))
+        self.assertEqual((got[1][0].time, got[3][0].time), (1.0, 1.1))
+        self.assertEqual(timeouts[0], runner.STALL_S)
+
+    def test_a_slower_simulator_is_not_a_stalled_one(self):
+        from inavsim import runner
+        clock, due = [0.0], [0.025]
+
+        class Backend:
+            def wait_state(self, timeout):       # a state every 25 ms, slower than the first threshold of 20
+                if clock[0] + timeout < due[0]:
+                    clock[0] += timeout
+                    return None
+                clock[0] = due[0]
+                due[0] += 0.025
+                return truth()
+        feed = runner.StateFeed(Backend(), truth(), 0.0)
+        got = [feed.next(lambda: clock[0])[1] for _ in range(400)]
+        self.assertTrue(any(got[:10]))
+        self.assertFalse(any(got[-200:]))
+
+    def test_no_new_fix_while_stalled(self):
+        m = SensorModel(options())
+        self.assertFalse(m.base_frame(truth(), 10.0, gps=False).flags & sf.HAS_NEW_GPS_DATA)
+        self.assertTrue(m.base_frame(truth(), 10.0).flags & sf.HAS_NEW_GPS_DATA)
+
 
 class LeaveHitl(unittest.TestCase):
     def test_disarms_closes_stats_and_leaves(self):
@@ -258,68 +308,6 @@ class Still(unittest.TestCase):
         for a, b in zip(level.acc_mg, (0.0, 0.0, 1000.0)):
             self.assertAlmostEqual(a, b, 6)
 
-    def test_plugin_frame_standing_still(self):
-        from inavsim.backends.xplane import standing_still
-        f = sf.SimFrame(flags=sf.ENABLE | sf.HAS_NEW_GPS_DATA)
-        f.roll_dd, f.gyro_dps, f.acc_mg = 0, [-77.0, 4.0, 1.0], [10.0, 20.0, 1300.0]
-        f = standing_still(f)
-        self.assertEqual((f.gyro_dps, f.flags & sf.HAS_NEW_GPS_DATA), ([0.0, 0.0, 0.0], 0))
-        for a, b in zip(f.acc_mg, (0.0, 0.0, 1000.0)):
-            self.assertAlmostEqual(a, b, 6)
-
-
-class Feed(unittest.TestCase):
-    def test_stall_sends_the_last_state_standing_still(self):
-        from inavsim import runner
-        states, timeouts, clock = [truth(time=1.0), None, None, truth(time=1.1)], [], [0.0]
-
-        class Backend:
-            def wait_state(self, timeout):
-                timeouts.append(timeout)
-                clock[0] += 0.004 if states[0] is not None else timeout
-                return states.pop(0)
-        feed = runner.StateFeed(Backend(), truth(time=0.9), 0.0)
-        got = [feed.next(lambda: clock[0]) for _ in range(4)]
-        self.assertEqual([stalled for _, stalled in got], [False, True, True, False])
-        self.assertEqual(got[1][0].gyro_dps, (0.0, 0.0, 0.0))
-        self.assertEqual((got[1][0].time, got[3][0].time), (1.0, 1.1))
-        self.assertEqual(timeouts[0], runner.STALL_S)
-
-    def test_a_slower_simulator_is_not_a_stalled_one(self):
-        from inavsim import runner
-        clock, due = [0.0], [0.025]
-
-        class Backend:
-            def wait_state(self, timeout):       # a state every 25 ms, slower than the first threshold of 20
-                if clock[0] + timeout < due[0]:
-                    clock[0] += timeout
-                    return None
-                clock[0] = due[0]
-                due[0] += 0.025
-                return truth()
-        feed = runner.StateFeed(Backend(), truth(), 0.0)
-        got = [feed.next(lambda: clock[0])[1] for _ in range(400)]
-        self.assertTrue(any(got[:10]))
-        self.assertFalse(any(got[-200:]))
-
-    def test_no_new_fix_while_stalled(self):
-        m = SensorModel(options())
-        self.assertFalse(m.base_frame(truth(), 10.0, gps=False).flags & sf.HAS_NEW_GPS_DATA)
-        self.assertTrue(m.base_frame(truth(), 10.0).flags & sf.HAS_NEW_GPS_DATA)
-
-
-class ProxyOptions(unittest.TestCase):
-    def test_faults_without_a_plan(self):
-        from inavsim import faults
-        from inavsim.backends.xplane import check_options
-        o = argparse.Namespace(sitl=None, sitl_port=5770, plugin_port=5760, tcp=None)
-        check_options(o, None, faults.parse(["gps_lost@60"]))           # a manual flight with a fault: fine
-        with self.assertRaises(SystemExit):
-            check_options(o, None, faults.parse(["failsafe@20"]))      # failsafe acts on a plan's sticks
-        with self.assertRaises(SystemExit):
-            check_options(argparse.Namespace(sitl=None, sitl_port=5770, plugin_port=5760, tcp="127.0.0.1:5760"),
-                          None, [])
-
 
 class AttitudeCheck(unittest.TestCase):
     def check(self, sensors, mag_rotate=0.0):
@@ -328,7 +316,7 @@ class AttitudeCheck(unittest.TestCase):
         class FakeLink:
             def request(self, cmd, payload=b"", wait_s=0.5):
                 return struct.pack("<HHHHBI", 0, 0, sensors, 0, 0, 0)          # MSP2_INAV_STATUS
-        return runner.AttitudeCheck(FakeLink(), argparse.Namespace(mag_rotate=mag_rotate))
+        return runner.AttitudeCheck(FakeLink(), argparse.Namespace(mag_rotate=mag_rotate), lambda text: None, "sim")
 
     @staticmethod
     def reply(roll, pitch, yaw):
@@ -338,11 +326,11 @@ class AttitudeCheck(unittest.TestCase):
         frame = sf.SimFrame(flags=sf.ENABLE)
         frame.roll_dd, frame.pitch_dd, frame.yaw_dd = 5, 13, 3590
         check = self.check(sensors=1 | 4)                  # accelerometer and compass
-        check.feed(frame, self.reply(5, 13, 2700), 1.0, lambda text: None, "sim")
+        check.feed(frame, self.reply(5, 13, 2700), 1.0)
         self.assertIsNone(check.ready_at)                  # heading 89 deg off
         self.assertFalse(any(check.arm_switch(t / 10) for t in range(200)))
         self.assertIn("0/0/89 deg", check.why())
-        check.feed(frame, self.reply(-10, 40, 20), 6.0, lambda text: None, "sim")      # 3 deg across north
+        check.feed(frame, self.reply(-10, 40, 20), 6.0)      # 3 deg across north
         self.assertEqual(check.ready_at, 6.0)
         self.assertFalse(check.arm_switch(6.5))
         self.assertTrue(check.arm_switch(7.5))
@@ -350,7 +338,7 @@ class AttitudeCheck(unittest.TestCase):
     def test_heading_ignored_without_a_compass_or_turned_on_purpose(self):
         frame = sf.SimFrame(flags=sf.ENABLE)
         for check in (self.check(sensors=1), self.check(sensors=1 | 4, mag_rotate=30.0)):
-            check.feed(frame, self.reply(10, -10, 900), 2.0, lambda text: None, "sim")
+            check.feed(frame, self.reply(10, -10, 900), 2.0)
             self.assertEqual(check.ready_at, 2.0)
             self.assertTrue(check.arm_switch(4.5))       # never before 3 s into the flight
             self.assertFalse(check.arm_switch(2.5))

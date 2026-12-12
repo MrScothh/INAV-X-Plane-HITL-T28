@@ -23,10 +23,10 @@ from .. import msp
 from .. import plans as planmod
 from .. import priority
 from .. import simframe as sf
-from ..runner import (ARM_TIMEOUT_S, ARMING_FLAGS, FEATURE_GPS, AttitudeCheck, Console, _save_diff, _step, connect,
-                      leave_hitl)
+from ..runner import (ARM_TIMEOUT_S, FEATURE_GPS, GPS_FEATURE_OFF, AttitudeCheck, Console, _save_diff, _step,
+                      arming_flags, connect, leave_hitl, raise_sitl)
 from ..sensors import SensorModel, Truth
-from ..site import restore_site, set_site
+from ..site import restore_site, set_site_option
 
 DATAREFS = ("sim/flightmodel/position/y_agl", "sim/flightmodel/position/true_airspeed",
             "sim/flightmodel2/misc/has_crashed", "sim/flightmodel/position/latitude",
@@ -128,13 +128,13 @@ class XPlane:
 
 
 XP_STALL_S = 0.1            # the plugin sends a frame every 6-7 ms (44 ms at most, measured)
+REPLY_WAIT_S = 0.2          # a reply from INAV not in by then is taken as lost
 
 
 def standing_still(frame):
     """A plugin frame with nothing moving: no rotation, gravity alone on the accelerometer, no new GPS fix."""
-    q = geo.quaternion_from_rpy(frame.roll_dd, frame.pitch_dd, frame.yaw_dd)
     frame.gyro_dps = [0.0, 0.0, 0.0]
-    frame.acc_mg = list(geo.earth_to_body((0.0, 0.0, 1000.0), q))
+    frame.acc_mg = list(geo.gravity_mg(frame.roll_dd, frame.pitch_dd, frame.yaw_dd))
     frame.flags &= ~sf.HAS_NEW_GPS_DATA
     return frame
 
@@ -188,7 +188,7 @@ def run(o):
     outputs = ["", "", "", ""]
     inav_attitude = ["", "", ""]
     diag = ["", "", "", "", ""]
-    plan_memo = {"climb_throttle": (o.plan_params or {}).get("climb_throttle", planmod.DEFAULTS["climb_throttle"])}
+    plan_memo = {}
 
     def ask(cmd):
         own[cmd] = own.get(cmd, 0) + 1
@@ -256,20 +256,18 @@ def run(o):
                 # only what X-Plane has sent: a value not in yet would be put back as 0
                 xplane_before = {i: xp.values[i] for i in CHANGED_FOR_A_PLAN if i in xp.got}
             # the plugin's yoke goes through X-Plane's stability augmentation unless it is off; out of pause, brakes off
-            for i in (AUG_PITCH, AUG_ROLL, AUG_HEADING, BRAKE):
+            for i in CHANGED_FOR_A_PLAN:
                 xp.dref(DATAREFS[i], 0.0)
             xp.command("sim/operation/pause_off")
 
         link, sitl = connect(o, log)
-        if sitl and not sitl.wsl:
-            priority.raise_all(sitl.pids(), log, "the SITL")
-        check = AttitudeCheck(link, o)
+        raise_sitl(sitl, log)
+        check = AttitudeCheck(link, o, log, "X-Plane")
         if o.site and seen:
             # before the plugin is in: these requests wait for their replies, which would swallow the plugin's
             v = xp.values
             truth = Truth(time=v[SIMTIME], lat=v[LAT], lon=v[LON], alt_asl=v[ELEV], yaw_dd=round(v[PSI] * 10) % 3600)
-            saved_site = set_site(link, truth, o.site[0], bool(o.site[1]) if len(o.site) > 1 else False, log,
-                                  o.site[2] if len(o.site) > 2 else 15.0)
+            saved_site = set_site_option(link, truth, o.site, log)
         elif o.site:
             log("--site ignored: X-Plane's position is unknown (no answer on its UDP port)")
         log("waiting for the plugin on %s:%d (Link > Connect to SITL > UART1)" % (o.plugin_host, o.plugin_port))
@@ -332,13 +330,13 @@ def run(o):
                     last_payload, last_plugin_at = payload, now
                 else:
                     link.write(raw)
-            if pending is not None and (not in_flight or now - sent_at >= 0.2):
-                send(pending, now)
-                pending = None
-            elif (last_payload and (not in_flight or now - sent_at >= 0.2) and now - last_plugin_at > XP_STALL_S
-                  and now - sent_at >= 0.02):
-                # X-Plane stalled: in HITL INAV keeps the last rates it was sent and integrates them meanwhile
-                send(standing_still(sf.SimFrame.decode(last_payload)), now)
+            if not in_flight or now - sent_at >= REPLY_WAIT_S:
+                if pending is not None:
+                    send(pending, now)
+                    pending = None
+                elif last_payload and now - last_plugin_at > XP_STALL_S and now - sent_at >= 0.02:
+                    # X-Plane stalled: in HITL INAV keeps the last rates it was sent and integrates them meanwhile
+                    send(standing_still(sf.SimFrame.decode(last_payload)), now)
             for version, direction, cmd, payload, raw in from_inav.feed(link.read()):
                 if own.get(cmd):
                     own[cmd] -= 1
@@ -348,24 +346,21 @@ def run(o):
                     if cmd == MSP_NAV_STATUS and len(payload) >= 2:
                         diag[3:5] = [payload[0], payload[1]]
                     if cmd == msp.MSP2_INAV_STATUS and len(payload) >= 13:
-                        flags = struct.unpack_from("<I", payload, 9)[0]
-                        blockers = " ".join(ARMING_FLAGS.get(i, str(i)) for i in range(32) if flags >> i & 1)
-                        why = "arming flags: " + blockers
+                        why = arming_flags(payload)
                         if t > ARM_TIMEOUT_S:
                             log("INAV did not arm in %.0f s: %s" % (ARM_TIMEOUT_S, why))
                             result = 1
                             raise Done
                         log("not armed, %s" % why)
-                        if o.port and "NAVIGATION_UNSAFE" in blockers:
+                        if o.port and "NAVIGATION_UNSAFE" in why:
                             ask(msp.MSP_FEATURE)
                     if cmd == msp.MSP_FEATURE and len(payload) >= 4 and not struct.unpack_from("<I", payload)[0] & FEATURE_GPS:
-                        log("INAV turned its GPS feature off at boot, so it ignores the simulated GPS: give the GPS "
-                            "function to a serial port, or set gps_provider = MSP")
+                        log(GPS_FEATURE_OFF)
                     continue
                 if version == 2 and cmd == msp.MSP_SIMULATOR:
                     reply = sf.SimReply.decode(payload)
                     if reply:
-                        check.feed(last_frame, reply, t, log, "X-Plane")
+                        check.feed(last_frame, reply, t)
                         armed = reply.armed
                         motor_us = reply.throttle_us
                         debug[reply.debug_index] = reply.debug_value
@@ -378,7 +373,7 @@ def run(o):
                 plugin.sendall(raw)
             if armed and armed_at is None:
                 armed_at = t
-                log("armed" if check.ready_at is not None else "armed with " + check.why())
+                log(check.armed())
             if plan and armed_at is not None and not armed and t - armed_at > 5:
                 log("disarmed")
                 break

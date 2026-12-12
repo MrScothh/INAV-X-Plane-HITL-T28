@@ -62,5 +62,7 @@ set yaw_rate = 3
 set nav_fw_control_smoothness = 2
 set nav_rth_altitude = 5000
 set throttle_idle = 5.000
-set nav_fw_cruise_thr = 1250
+# INAV 10's landing adds no throttle for a raised nose: at 1250 the T-28 circled the approach at 9.2 m/s, 8 deg nose up,
+# and stalled in the turns after it (46-53 deg); 1350 is about 12.5 m/s level by the HITL flights' throttle
+set nav_fw_cruise_thr = 1350
 set nav_fw_min_thr = 1050

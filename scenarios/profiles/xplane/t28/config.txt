@@ -51,6 +51,8 @@ set fw_i_yaw = 10
 set fw_d_yaw = 0
 set fw_ff_yaw = 60
 set fw_turn_assist_pitch_gain = 0.400
+# a nav turn banks up to this, not nav_fw_bank_angle: at 45 the first landing turn ran to 50 deg and lost 3.3 m at 8 m
+set max_angle_inclination_rll = 400
 set nav_fw_pos_z_p = 22
 set nav_fw_pos_z_i = 6
 set nav_fw_pos_z_d = 2

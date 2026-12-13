@@ -189,8 +189,9 @@ class SensorModel:
         if o.rangefinder:
             f.flags |= sf.RANGEFINDER
             f.range_cm = sf.NO_RANGE
-            if agl is not None and 0 < agl <= RANGEFINDER_MAX_M and "rangefinder_failure" not in faults:
-                r = agl * 100 + o.range_offset + (self.rng.gauss(0.0, o.range_noise) if o.range_noise else 0.0)
+            # on the wheels X-Plane gives 0: a rangefinder reads its own height there
+            if agl is not None and agl <= RANGEFINDER_MAX_M and "rangefinder_failure" not in faults:
+                r = max(agl, 0.0) * 100 + o.range_offset + (self.rng.gauss(0.0, o.range_noise) if o.range_noise else 0.0)
                 if r >= o.range_min:
                     f.range_cm = max(0, int(r))
         info["range_cm"] = f.range_cm

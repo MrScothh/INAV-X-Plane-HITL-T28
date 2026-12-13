@@ -31,7 +31,8 @@ DEFAULTS = {
     "tune_min_agl": 60.0,         # autotune: under this height the plan climbs back (sticks under the tuning threshold)
     "hover_climb": 1800,         # multirotor: throttle stick for the climb in POSHOLD
     "hover_climb_s": 10.0,
-    "hover_climb_manual": 0,     # 1: climb in ANGLE on the throttle stick, for a POSHOLD that climbs too slowly
+    "hover_climb_manual": 0,     # 1: climb in ANGLE for a POSHOLD that climbs too slowly; hover_climb is then the
+                                 # throttle stick, a little over hover, for hover_climb_s
     "hover_away_s": 6.0,         # seconds flown forward in POSHOLD before the RTH
 }
 

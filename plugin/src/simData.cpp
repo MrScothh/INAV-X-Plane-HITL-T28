@@ -855,10 +855,9 @@ void TSimData::quaternionMultiply(float* result, const float* a, const float* b)
 //==============================================================
 void TSimData::disconnect()
 {
-  TMSPSimulatorToINAV data;
-  data.version = 1;
-  data.flags = 0;
-  g_msp.sendCommand(MSP_SIMULATOR, &data, sizeof(data));
+  // format 2 with no flags: INAV 9.0 on leaves HITL (it ignores format 1)
+  uint8_t stop[2] = { MSP_SIMULATOR_VERSION, 0 };
+  g_msp.sendCommand(MSP_SIMULATOR, stop, sizeof(stop));
 
   this->control_throttle = -500;
   this->control_roll = 0;

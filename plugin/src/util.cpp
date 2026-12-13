@@ -152,16 +152,42 @@ void disableBrakes()
 
 //==============================================================
 //==============================================================
+// the chase camera's default position is inside the 1.2 m model: once the chase view is on, stepView() moves it back
+// and up as from the keyboard, a couple of steps per frame (all at once in one frame it landed above the model)
+#define VIEW_STEPS_BACK 200
+#define VIEW_STEPS_UP 30
+#define VIEW_STEPS_PER_FRAME 2
+#define VIEW_STEPS_DELAY_US 2000000
+static int viewStepsLeft = 0;
+static uint64_t viewStepsAt = 0;
+
+void stepView()
+{
+  if (viewStepsLeft <= 0 || microsNow() < viewStepsAt)
+  {
+    return;
+  }
+  static XPLMCommandRef back = XPLMFindCommand("sim/general/backward");
+  static XPLMCommandRef up = XPLMFindCommand("sim/general/up");
+  for (int i = 0; i < VIEW_STEPS_PER_FRAME && viewStepsLeft > 0; i++, viewStepsLeft--)
+  {
+    XPLMCommandRef c = viewStepsLeft > VIEW_STEPS_UP ? back : up;
+    if (c != NULL)
+    {
+      XPLMCommandOnce(c);
+    }
+  }
+}
+
 void setView()
 {
-  // local build: an external view behind the model instead of the FPV view (the 1.2 m model sits inside the chase
-  // camera's default position, so it is moved back and up)
-  // chase view only: the camera is moved back from outside (hitl_mux.py over UDP), stepping it from here landed above
-  // the model
+  // local build: an external view behind the model instead of the FPV view
   XPLMCommandRef chase = XPLMFindCommand("sim/view/chase");
   if (chase != NULL)
   {
     XPLMCommandOnce(chase);
+    viewStepsLeft = VIEW_STEPS_BACK + VIEW_STEPS_UP;
+    viewStepsAt = microsNow() + VIEW_STEPS_DELAY_US;
   }
 
   XPLMDataRef df_fov = XPLMFindDataRef("sim/graphics/view/field_of_view_deg");

@@ -32,6 +32,11 @@ void cbConnect(TCBConnectParm state)
   g_osd.cbConnect(state);
   g_simData.setBateryEmulation(g_simData.batEmulation); //rechange battery
   // a new link learns again what its firmware sends (the plugin stays loaded across aircraft reloads)
+  // a flight reset puts the chase camera back inside the model: once more at every connection
+  if (state == CBC_CONNECTED)
+  {
+    setView();
+  }
   g_simData.format3 = state == CBC_CONNECTED &&
     (g_msp.version.major > 9 || (g_msp.version.major == 9 && g_msp.version.minor >= 1));
   g_simData.outputsAsked = false;
@@ -119,6 +124,7 @@ void cbMessage(int code, const uint8_t* messageBuffer, int length)
 float floop_cb(float elapsed1, float elapsed2, int ctr, void* refcon)
 {
   g_msp.loop();
+  stepView();
   g_simData.keepNoon();
   g_simData.updateMotor();
   g_simData.applyDelayedControls();

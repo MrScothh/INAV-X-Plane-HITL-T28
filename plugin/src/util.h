@@ -15,6 +15,7 @@ extern float latDistanceM(double lat1, double lon1, double elev1, double lat2, d
 
 extern void disableBrakes();
 extern void setView();
+extern void stepView();
 
 extern float clampf(float value, float minValue, float maxValue);
 extern int16_t clampToInt16(float value);

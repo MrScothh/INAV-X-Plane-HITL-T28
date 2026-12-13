@@ -43,12 +43,12 @@ def common_arguments(p):
     g.add_argument("--strict-config", action="store_true", help="stop if INAV refuses a configuration line")
 
     g = p.add_argument_group("pilot")
-    g.add_argument("--plan", choices=planmod.PLANS, help="a scripted flight (receiver_type = SIM)")
+    g.add_argument("--plan", choices=planmod.PLANS, help="a scripted flight (receiver_type = SIM; MSP on INAV 8 and 9.0)")
     g.add_argument("--plan-param", action="append", default=[], metavar="KEY=VALUE",
                    help="a plan number for this aircraft (see python -m inavsim plans); a profile sets its own")
     g.add_argument("--rc", choices=("fc", "sim"), default="fc",
                    help="without --plan: fc, the radio bound to the flight controller; sim, the simulator's own "
-                        "controller as the receiver (receiver_type = SIM)")
+                        "controller as the receiver (receiver_type = SIM; MSP on INAV 8 and 9.0)")
     g.add_argument("--site", type=floats, metavar="M[,SIDE[,ALT]]",
                    help="safehome 1 and its landing approach M metres ahead of the model, landing the way it faces, "
                         "circuit on the left (SIDE 0) or right (1), the approach ALT m over it (15); the board's own "

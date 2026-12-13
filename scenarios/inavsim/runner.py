@@ -94,8 +94,10 @@ class Wire:
     """How this INAV takes the frames: format 3 from INAV 9.1; format 2 before, with the sticks over MSP_SET_RAW_RC
     (receiver_type MSP) and the radio lost by holding them back. A board without the HITL serial changes answers
     about one MSP command per serial run: the sticks go only when they change, and often enough for the MSP
-    receiver, which calls the radio lost after 200 ms."""
+    receiver, which calls the radio lost after 200 ms; a ramp of a plan waits RC_MIN_S between sends, the switches
+    (channel 5 on) do not."""
     RC_REFRESH_S = 0.1
+    RC_MIN_S = 0.04
 
     def __init__(self, version):
         self.version = version
@@ -107,7 +109,9 @@ class Wire:
         if self.fmt == 2 and frame.rc is not None and not frame.flags & sf.FAILSAFE_TRIGGERED:
             rc = [sf.clampu16(c) for c in frame.rc]
             now = time.monotonic() if now is None else now
-            if rc != self.rc_sent or now - self.rc_at >= self.RC_REFRESH_S:
+            due = now - self.rc_at >= self.RC_REFRESH_S
+            switched = self.rc_sent is None or rc[4:] != self.rc_sent[4:]
+            if due or switched or (rc != self.rc_sent and now - self.rc_at >= self.RC_MIN_S):
                 out += msp.request_v2(MSP_SET_RAW_RC, struct.pack("<%dH" % len(rc), *rc))
                 self.rc_sent, self.rc_at = rc, now
         return out
@@ -125,8 +129,11 @@ def fc_version(target, baud, wait_s=15.0):
                 return None
             time.sleep(0.5)
     try:
-        v = link.request(MSP_FC_VERSION, b"", 1.0)
-        return tuple(v[:3]) if v and len(v) >= 3 else None
+        for _ in range(3):
+            v = link.request(MSP_FC_VERSION, b"", 1.0)
+            if v and len(v) >= 3:
+                return tuple(v[:3])
+        return None
     finally:
         link.close()
 
@@ -149,6 +156,8 @@ def _connect(o, log, sitl):
     target = sitl.target if sitl else (o.tcp or o.port)
     wire = Wire(fc_version(target, o.baud))
     giving_rc = bool(getattr(o, "plan", None)) or getattr(o, "rc", None) == "sim"
+    if wire.version is None:
+        log("WARNING: INAV's version unknown (no answer to MSP_FC_VERSION): frame format 3, which INAV 8 and 9.0 reject")
     if wire.fmt == 2:
         log("INAV %d.%d.%d reads frame format 2 (9.1 and later read 3): %sno rangefinder or current sensor from the "
             "simulator" % (wire.version + ("the sticks over MSP_SET_RAW_RC with receiver_type MSP, " if giving_rc else "",)))
@@ -162,20 +171,23 @@ def _connect(o, log, sitl):
         if configs or sitl:
             # a SITL's own GPS driver, without which it drops the simulated GPS (not on a SITL of yours, unless asked)
             configs.insert(0, os.path.join(here, "sitl.txt"))
-    if configs:
+    if configs or (wire.fmt == 2 and giving_rc):
         # saved on a flight controller: its own configuration kept first
         backup = "inav_diff_before_%s.txt" % time.strftime("%Y%m%d_%H%M%S") if o.port else None
         lines = [line for path in configs for line in cli.read_lines(path)]
         if wire.fmt == 2:
             if giving_rc:
                 lines.append("set receiver_type = MSP")
+                if o.port:
+                    log("the board's receiver becomes MSP, for the tool's sticks: its own radio does nothing until "
+                        "its configuration is put back")
             # a fake rangefinder with nothing to read is a hardware failure, and INAV refuses to arm
             fake = [i for i, line in enumerate(lines) if FAKE_RANGEFINDER.fullmatch(line.strip())]
             for i in fake:
                 lines[i] = "set rangefinder_hardware = NONE"
             if fake:
                 log("the configuration's fake rangefinder is off: frame format 2 cannot feed it")
-        log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
+        log("CLI: %d lines from %s" % (len(lines), ", ".join(configs) or "the tool"))
         refused = cli.apply(target, lines, o.baud, log, backup)
         if backup:
             log("the board's own configuration is in %s: paste it in INAV's CLI, then save, to put it back" % backup)
@@ -360,6 +372,7 @@ def run(backend, o):
     servos, motors = [], []
     outputs_in_reply = False
     rate_checked = False
+    rate_from = None
     last_servo = last_status = 0.0
     armed = False
     armed_at = None
@@ -474,9 +487,11 @@ def run(backend, o):
                 missed += 1
                 continue
             frames += 1
-            if not rate_checked and t >= 3.0:
+            if rate_from is None:
+                rate_from = (now, frames)
+            elif not rate_checked and now - rate_from[0] >= 3.0:
                 rate_checked = True
-                rate = frames / max(now - report, 1e-3)
+                rate = (frames - rate_from[1]) / (now - rate_from[0])
                 if o.port and not reply.airplane and rate < HITL_MULTIROTOR_FPS:
                     log("WARNING: INAV answers %.0f frames/s over its serial link: a multirotor in HITL needs about 200, "
                         "or its attitude loop oscillates and it tips over at take-off. A board without INAV's HITL "

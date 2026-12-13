@@ -112,7 +112,12 @@ class Frame(unittest.TestCase):
         self.assertNotIn(sticks, w.frame(f, 10.05))                     # unchanged: not again so soon
         self.assertIn(sticks, w.frame(f, 10.15))                        # but before INAV's 200 ms run out
         f.rc[2] = 1234.6                                                    # a plan's ramp gives floats
-        self.assertIn(struct.pack("<8H", 1500, 1500, 1235, 1500, 2000, 1000, 1000, 1000), w.frame(f, 10.16))
+        ramp = struct.pack("<8H", 1500, 1500, 1235, 1500, 2000, 1000, 1000, 1000)
+        self.assertNotIn(ramp, w.frame(f, 10.16))                       # a ramp waits 40 ms
+        self.assertIn(ramp, w.frame(f, 10.2))
+        f.rc[4] = 1000                                                      # a switch goes at once
+        self.assertIn(struct.pack("<8H", 1500, 1500, 1235, 1500, 1000, 1000, 1000, 1000), w.frame(f, 10.21))
+        f.rc[4] = 2000
         f.rc[2] = 1000
         f.flags |= sf.FAILSAFE_TRIGGERED
         self.assertNotIn(sticks, Wire((8, 0, 1)).frame(f))                # the radio lost: no sticks

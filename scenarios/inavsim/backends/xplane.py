@@ -23,8 +23,8 @@ from .. import msp
 from .. import plans as planmod
 from .. import priority
 from .. import simframe as sf
-from ..runner import (ARM_TIMEOUT_S, FEATURE_GPS, GPS_FEATURE_OFF, AttitudeCheck, Console, _save_diff, _step,
-                      arming_flags, connect, inav_sensors, leave_hitl, match_sensors, raise_sitl)
+from ..runner import (ARM_TIMEOUT_S, FEATURE_GPS, GPS_FEATURE_OFF, MSP_SET_RAW_RC, AttitudeCheck, Console, _save_diff,
+                      _step, arming_flags, connect, inav_sensors, leave_hitl, match_sensors, raise_sitl)
 from ..sensors import SensorModel, Truth
 from ..site import restore_site, set_site_option
 
@@ -141,7 +141,8 @@ def standing_still(frame):
 def check_options(o, plan, faults):
     """What the proxy cannot fly: SystemExit with the reason."""
     if o.sitl and o.sitl_port == o.plugin_port:
-        raise SystemExit("--sitl-port and --plugin-port are the same: give the SITL another port, e.g. --sitl-port 5770")
+        raise SystemExit("--sitl-port and --plugin-port are the same: give the SITL another port, e.g. --sitl-port 5770 "
+                         "(INAV 8's SITL takes only 5760: give the plugin another one, e.g. --plugin-port 5761)")
     if o.tcp:
         host, _, port = o.tcp.rpartition(":")
         if host in LOCAL_HOSTS and port.isdigit() and int(port) == o.plugin_port:
@@ -273,7 +274,8 @@ def run(o):
             saved_site = set_site_option(link, truth, o.site, log)
         elif o.site:
             log("--site ignored: X-Plane's position is unknown (no answer on its UDP port)")
-        log("waiting for the plugin on %s:%d (Link > Connect to SITL > UART1)" % (o.plugin_host, o.plugin_port))
+        log("waiting for the plugin on %s:%d (Link > Connect to SITL > UART%d)"
+            % (o.plugin_host, o.plugin_port, max(1, o.plugin_port - 5759)))
         if not o.no_connect:
             xp.command("inav_hitl/disconnect")
             time.sleep(1.0)
@@ -382,6 +384,8 @@ def run(o):
                     if pending is not None:
                         send(pending, time.monotonic())
                         pending = None
+                if cmd == MSP_SET_RAW_RC:
+                    continue                 # the answer to our sticks (INAV 8 and 9.0)
                 plugin.sendall(raw)
             if armed and armed_at is None:
                 armed_at = t

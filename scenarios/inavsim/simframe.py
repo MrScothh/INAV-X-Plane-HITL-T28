@@ -183,4 +183,4 @@ class SimReply:
         return 1500 + self.throttle
 
 
-LEAVE_HITL = bytes([2, 0])   # format 2 with no flags: INAV 8 and later leave HITL (9.1 and later also disarm)
+LEAVE_HITL = bytes([2, 0])   # format 2 with no flags: INAV 8 and later leave HITL and disarm

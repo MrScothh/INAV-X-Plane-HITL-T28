@@ -190,7 +190,7 @@ public:
   XPLMDataRef df_faxil_plug;
   XPLMDataRef df_jzz;
   bool isT28;
-  // X-Plane's gear handle and flaps driven by two INAV servo outputs (0-based indexes, -1 off): polled with MSP_SERVO
+  // X-Plane's gear handle and flaps driven by two INAV servo outputs (0-based indexes, -1 off)
   int gearServo;
   int flapServo;
   // the flap servo's output with the flaps up and fully down (us), whatever the mixer does
@@ -201,6 +201,10 @@ public:
   XPLMDataRef df_flap_ratio;
   void pollServos();
   void onServos(const uint16_t* servos, int count);
+  // INAV 9.1 on reads format 3, which can ask for the outputs in the reply (#12326): then no MSP_SERVO polling
+  bool outputsAsked;
+  bool outputsInReply;
+  int readOutputs(const uint8_t* data, int length);
   // the T-28's servos move on the PWM frame after the command: the controls reach X-Plane SERVO_DEAD_TIME_US late
   struct TControls
   {

@@ -1,5 +1,7 @@
 #pragma once 
 
+#include <cstddef>
+
 #include "config.h"
 
 #include "serialbase.h"
@@ -93,7 +95,9 @@ typedef enum
   SIMU_EXTENDED_FLAGS       = (1 << 7), //extend MSP_SIMULATOR format 2: extra flags
 
   SIMU2_GPS_TIMEOUT         = (1 << 8),
-  SIMU2_PITOT_FAILURE       = (1 << 9)
+  SIMU2_PITOT_FAILURE       = (1 << 9),
+
+  SIMU3_OUTPUTS             = (1 << 15) //format 3: the reply carries the mixer's motor and servo outputs (INAV #12326)
 } TSimulatorFlags;
 
 //======================================================
@@ -136,6 +140,21 @@ struct TMSPSimulatorToINAV
   uint16_t airspeed; //cm/s
 
   uint8_t flags2; // TSimulatorFlags -  
+};
+#pragma pack()
+
+// format 3 (INAV 9.1 on): the 16 flag bits up front, the sensors as in format 2, then rangefinder and current
+#define MSP_SIMULATOR_VERSION_3 3
+#define MSP_SIMULATOR_SENSORS_SIZE (offsetof(TMSPSimulatorToINAV, flags2) - offsetof(TMSPSimulatorToINAV, fix))
+
+#pragma pack(1)
+struct TMSPSimulatorToINAVv3
+{
+  uint8_t version; //MSP_SIMULATOR_VERSION_3
+  uint16_t flags;
+  uint8_t sensors[MSP_SIMULATOR_SENSORS_SIZE]; //fix to airspeed, as in format 2
+  uint16_t rangefinder; //cm, read with its flag only
+  uint16_t current;
 };
 #pragma pack()
 

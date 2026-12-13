@@ -31,6 +31,9 @@ void cbConnect(TCBConnectParm state)
   g_menu._cbConnect(state);
   g_osd.cbConnect(state);
   g_simData.setBateryEmulation(g_simData.batEmulation); //rechange battery
+  // a new link learns again what its firmware sends (the plugin stays loaded across aircraft reloads)
+  g_simData.outputsAsked = false;
+  g_simData.outputsInReply = false;
   lastUpdateTime = microsNow();
   should_wait = false;
 }
@@ -53,7 +56,14 @@ void cbMessage(int code, const uint8_t* messageBuffer, int length)
       TMSPSimulatorFromINAV msg;
       memset(&msg, 0, sizeof(msg));
       if (length > sizeof(msg)) return;
-      memcpy(&msg, messageBuffer, length);
+      // the OSD reader expects its data right after the attitude
+      const int osdAt = offsetof(TMSPSimulatorFromINAV, newFormat);
+      const int outputs = length > osdAt ? g_simData.readOutputs(messageBuffer + osdAt, length - osdAt) : 0;
+      memcpy(&msg, messageBuffer, osdAt < length ? osdAt : length);
+      if (length > osdAt + outputs)
+      {
+        memcpy(&msg.newFormat, messageBuffer + osdAt + outputs, length - osdAt - outputs);
+      }
       g_simData.updateFromINAV(&msg);
 
       if (!g_simData.isAirplane)
@@ -76,7 +86,7 @@ void cbMessage(int code, const uint8_t* messageBuffer, int length)
 
         g_simData.sendToXPlane();
 
-        g_osd.updateFromINAV((const TMSPSimulatorFromINAV*)messageBuffer);
+        g_osd.updateFromINAV(&msg);
 
         should_wait = false;
       }

@@ -48,6 +48,8 @@ void TSimData::init()
   this->flapServoUp = 1000;
   this->flapServoFull = 2000;
   this->servoPollAt = 0;
+  this->outputsAsked = false;
+  this->outputsInReply = false;
   this->df_gear_handle = XPLMFindDataRef("sim/cockpit2/controls/gear_handle_down");
   this->df_flap_ratio = XPLMFindDataRef("sim/cockpit2/controls/flap_ratio");
   this->controlHead = 0;
@@ -237,10 +239,11 @@ void TSimData::updateMotor()
 
 //==============================================================
 //==============================================================
-// every 200 ms: one extra MSP command, within the stock firmware's budget on the safe link rate
+// a firmware without the outputs in the reply: every 200 ms one extra MSP command, within the stock firmware's
+// budget on the safe link rate
 void TSimData::pollServos()
 {
-  if (this->gearServo < 0 && this->flapServo < 0)
+  if ((this->gearServo < 0 && this->flapServo < 0) || this->outputsInReply)
   {
     return;
   }
@@ -269,6 +272,44 @@ void TSimData::onServos(const uint16_t* servos, int count)
       XPLMSetDataf(this->df_flap_ratio, clampf((servos[this->flapServo] - this->flapServoUp) / span, 0.0f, 1.0f));
     }
   }
+}
+
+//==============================================================
+//==============================================================
+// The outputs between the attitude and the OSD data of a reply: motor count, motors, servo count, servos (int16 us).
+// Returns the bytes they take, 0 without them: the OSD data starts with 255, a count never does
+int TSimData::readOutputs(const uint8_t* data, int length)
+{
+  int size = 0;
+  int servoCount = 0;
+  if (this->outputsAsked && length >= 1 && data[0] != 255)
+  {
+    const int servoCountAt = 1 + 2 * data[0];
+    if (length >= servoCountAt + 1)
+    {
+      servoCount = data[servoCountAt];
+      if (length >= servoCountAt + 1 + 2 * servoCount)
+      {
+        size = servoCountAt + 1 + 2 * servoCount;
+        uint16_t servos[255];
+        memcpy(servos, data + servoCountAt + 1, 2 * servoCount);
+        this->onServos(servos, servoCount);
+      }
+    }
+  }
+  if ((size > 0) != this->outputsInReply)
+  {
+    this->outputsInReply = size > 0;
+    if (this->outputsInReply)
+    {
+      LOG("%d servo outputs in INAV's reply: no MSP_SERVO polling", servoCount);
+    }
+    else
+    {
+      LOG("No outputs in INAV's reply: MSP_SERVO polling");
+    }
+  }
+  return size;
 }
 
 //==============================================================
@@ -711,7 +752,21 @@ void TSimData::sendToINAV()
   this->recalculateBattery();
   data.vbat = (uint8_t)round((this->escActive ? ESC_VOC - ESC_RBATT_OHM * this->escCurrent : this->battery_chargeV) * 10);
 
-  g_msp.sendCommand(MSP_SIMULATOR, &data, sizeof(data));
+  this->outputsAsked = g_msp.version.major > 9 || (g_msp.version.major == 9 && g_msp.version.minor >= 1);
+  if (this->outputsAsked)
+  {
+    TMSPSimulatorToINAVv3 v3;
+    v3.version = MSP_SIMULATOR_VERSION_3;
+    v3.flags = data.flags | (data.flags2 << 8) | SIMU3_OUTPUTS;
+    memcpy(v3.sensors, &data.fix, sizeof(v3.sensors));
+    v3.rangefinder = 0xFFFF;
+    v3.current = 0;
+    g_msp.sendCommand(MSP_SIMULATOR, &v3, sizeof(v3));
+  }
+  else
+  {
+    g_msp.sendCommand(MSP_SIMULATOR, &data, sizeof(data));
+  }
 }
 
 //==============================================================

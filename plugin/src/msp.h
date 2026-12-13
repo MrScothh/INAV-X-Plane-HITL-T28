@@ -97,6 +97,7 @@ typedef enum
   SIMU2_GPS_TIMEOUT         = (1 << 8),
   SIMU2_PITOT_FAILURE       = (1 << 9),
 
+  SIMU3_RANGEFINDER         = (1 << 12), //format 3: the rangefinder field is read
   SIMU3_OUTPUTS             = (1 << 15) //format 3: the reply carries the mixer's motor and servo outputs (INAV #12326)
 } TSimulatorFlags;
 

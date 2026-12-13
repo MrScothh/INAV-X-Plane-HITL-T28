@@ -32,6 +32,8 @@ void cbConnect(TCBConnectParm state)
   g_osd.cbConnect(state);
   g_simData.setBateryEmulation(g_simData.batEmulation); //rechange battery
   // a new link learns again what its firmware sends (the plugin stays loaded across aircraft reloads)
+  g_simData.format3 = state == CBC_CONNECTED &&
+    (g_msp.version.major > 9 || (g_msp.version.major == 9 && g_msp.version.minor >= 1));
   g_simData.outputsAsked = false;
   g_simData.outputsInReply = false;
   lastUpdateTime = microsNow();

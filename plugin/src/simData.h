@@ -74,8 +74,8 @@ public:
   float local_vz;
 
   //meters, altitude Above Ground Level
-	//XPLMDataRef df_agl;
-	//float agl; 
+	XPLMDataRef df_agl;
+	float agl; 
 
   //meters/sec, the ground speed of the aircraft
 	XPLMDataRef df_speed;
@@ -201,7 +201,9 @@ public:
   XPLMDataRef df_flap_ratio;
   void pollServos();
   void onServos(const uint16_t* servos, int count);
-  // INAV 9.1 on reads format 3, which can ask for the outputs in the reply (#12326): then no MSP_SERVO polling
+  // INAV 9.1 on reads format 3 (set at connection), with the rangefinder and the outputs in the reply (#12326),
+  // asked for when gear or flaps take a servo: then no MSP_SERVO polling
+  bool format3;
   bool outputsAsked;
   bool outputsInReply;
   int readOutputs(const uint8_t* data, int length);

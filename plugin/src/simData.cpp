@@ -48,6 +48,7 @@ void TSimData::init()
   this->flapServoUp = 1000;
   this->flapServoFull = 2000;
   this->servoPollAt = 0;
+  this->format3 = false;
   this->outputsAsked = false;
   this->outputsInReply = false;
   this->df_gear_handle = XPLMFindDataRef("sim/cockpit2/controls/gear_handle_down");
@@ -63,7 +64,7 @@ void TSimData::init()
   this->df_faxil_plug = XPLMFindDataRef("sim/flightmodel/forces/faxil_plug_acf");
   this->df_jzz = XPLMFindDataRef("sim/aircraft/weight/acf_Jzz_unitmass");
   this->df_magvar = XPLMFindDataRef("sim/flightmodel/position/magnetic_variation");
-  //this->df_agl = XPLMFindDataRef("sim/flightmodel/position/y_agl");
+  this->df_agl = XPLMFindDataRef("sim/flightmodel/position/y_agl");
 
   this->df_local_vx = XPLMFindDataRef("sim/flightmodel/position/local_vx");
   this->df_local_vy = XPLMFindDataRef("sim/flightmodel/position/local_vy");
@@ -331,7 +332,6 @@ void TSimData::updateFromXPlane()
     this->lattitude = XPLMGetDatad(this->df_lattitude);
     this->longitude = XPLMGetDatad(this->df_longitude);
     this->elevation = XPLMGetDatad(this->df_elevation);
-    //this->agl = XPLMGetDataf(this->df_agl);
 
     this->local_vx = XPLMGetDataf(this->df_local_vx);
     this->local_vy = XPLMGetDataf(this->df_local_vy);
@@ -345,6 +345,7 @@ void TSimData::updateFromXPlane()
   this->roll = XPLMGetDataf(this->df_roll);
   this->pitch = XPLMGetDataf(this->df_pitch);
   this->yaw = XPLMGetDataf(this->df_yaw);
+  this->agl = XPLMGetDataf(this->df_agl);
 
   float kick = 0;
   if (this->autolaunch_kickStart != 0)
@@ -752,14 +753,15 @@ void TSimData::sendToINAV()
   this->recalculateBattery();
   data.vbat = (uint8_t)round((this->escActive ? ESC_VOC - ESC_RBATT_OHM * this->escCurrent : this->battery_chargeV) * 10);
 
-  this->outputsAsked = g_msp.version.major > 9 || (g_msp.version.major == 9 && g_msp.version.minor >= 1);
-  if (this->outputsAsked)
+  this->outputsAsked = this->format3 && (this->gearServo >= 0 || this->flapServo >= 0);
+  if (this->format3)
   {
     TMSPSimulatorToINAVv3 v3;
     v3.version = MSP_SIMULATOR_VERSION_3;
-    v3.flags = data.flags | (data.flags2 << 8) | SIMU3_OUTPUTS;
+    v3.flags = data.flags | (data.flags2 << 8) | SIMU3_RANGEFINDER | (this->outputsAsked ? SIMU3_OUTPUTS : 0);
     memcpy(v3.sensors, &data.fix, sizeof(v3.sensors));
-    v3.rangefinder = 0xFFFF;
+    // X-Plane's height over the ground for a fake rangefinder, up to 10 m like a real one
+    v3.rangefinder = this->agl < 10.0f ? (uint16_t)(fmaxf(this->agl, 0.0f) * 100) : 0xFFFF;
     v3.current = 0;
     g_msp.sendCommand(MSP_SIMULATOR, &v3, sizeof(v3));
   }

@@ -48,7 +48,8 @@ logic 3 1 2 38 0 7 0 2000 0
 # right after the last one (INAV stops reading rules at the first empty one). The plugin takes the elevator from
 # INAV's stabilised output, not from this servo, so in X-Plane it changes nothing
 smix 6 1 10 4 0 -1
-# a fake rangefinder, so the plugin's one is taken
+# a fake rangefinder, fed by the plugin with X-Plane's height over the ground (INAV 9.1 and later; with an older INAV
+# leave this line out: with nothing to read the rangefinder reports a hardware failure and INAV refuses to arm)
 set rangefinder_hardware = FAKE
 save
 ```

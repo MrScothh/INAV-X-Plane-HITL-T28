@@ -10,7 +10,8 @@ from inavsim.sensors import SensorModel, Truth
 
 def options(**kw):
     o = dict(sensor_noise=False, use_imu=False, rangefinder=False, current_sensor=False, no_pitot=False, gps_delay=0.0,
-             mag_rotate=0.0, mag_current=False, baro_error=0.0, baro_ground=None, baro_noise=None, seed=1)
+             mag_rotate=0.0, mag_current=False, baro_error=0.0, baro_ground=None, baro_noise=None, seed=1,
+             range_offset=0.0, range_min=0.0, range_noise=0.0)
     o.update(kw)
     return argparse.Namespace(**o)
 
@@ -98,6 +99,23 @@ class Errors(unittest.TestCase):
         self.assertFalse(f.flags & sf.HAS_NEW_GPS_DATA)
         self.assertEqual(f.mag, [0.0, 0.0, 0.0])
         self.assertEqual(f.range_cm, 500)
+
+    def test_rangefinder_model(self):
+        # mounted 30 cm high and blind under 45 cm: 5 m reads 530, 0.1 m (40) nothing, 0.2 m 50; noise moves it
+        m = SensorModel(options(rangefinder=True, range_offset=30.0, range_min=45.0))
+        for agl, want in ((5.0, 530), (0.1, sf.NO_RANGE), (0.2, 50)):
+            t = truth(agl=agl)
+            f = m.base_frame(t, 0.0)
+            m.apply(f, t, 0.0, {}, 1500, True)
+            self.assertEqual(f.range_cm, want)
+        m = SensorModel(options(rangefinder=True, range_noise=2.0))
+        values = set()
+        for _ in range(20):
+            t = truth(agl=1.0)
+            f = m.base_frame(t, 0.0)
+            m.apply(f, t, 0.0, {}, 1500, True)
+            values.add(f.range_cm)
+        self.assertTrue(len(values) > 3 and all(90 <= v <= 110 for v in values))
 
     def test_gps_delay(self):
         m = SensorModel(options(gps_delay=0.3))

@@ -58,6 +58,11 @@ def common_arguments(p):
     g.add_argument("--no-pitot", action="store_true", help="no airspeed sensor (a virtual pitot can still run)")
     g.add_argument("--rangefinder", action="store_true",
                    help="the height over the ground as a rangefinder, to 10 m (on by itself when INAV has one)")
+    g.add_argument("--range-offset", type=float, default=0.0, metavar="CM",
+                   help="the rangefinder reads CM more than the height over the ground (one mounted high)")
+    g.add_argument("--range-min", type=float, default=0.0, metavar="CM",
+                   help="under CM the rangefinder sees nothing, as a sensor too close to the ground")
+    g.add_argument("--range-noise", type=float, default=0.0, metavar="CM", help="rangefinder noise, standard deviation")
     g.add_argument("--current-sensor", action="store_true", help="the simulator's battery current as a current sensor")
     g.add_argument("--use-imu", action=argparse.BooleanOptionalAction, default=True,
                    help="INAV estimates its attitude from the plugin's gyro and accelerometer, as on a real board "

@@ -124,6 +124,10 @@ def _build(name, p):
                             end_mr]
     if name == "hover":
         return _hover(p) + [end_mr]
+    if name == "hover_land":
+        # the pilot's landing in POSHOLD: throttle stick at the bottom, INAV descends at its manual rate until the
+        # landing detector sees the stick low and the quad stopped
+        return _hover(p) + [(after_hover, "land", 1500, 1500, 1000, 1500, {"mode": "poshold"}), end_mr]
     raise KeyError(name)
 
 
@@ -136,6 +140,7 @@ DESCRIPTIONS = {
     "hover_rth": "multirotor: climb in POSHOLD, fly away from home, then RTH with landing",
     "hover_failsafe": "multirotor: climb in POSHOLD, fly away from home, then the radio lost",
     "hover": "multirotor: climb in POSHOLD and fly away from home, then hover",
+    "hover_land": "multirotor: climb in POSHOLD, fly away from home, then land there with the throttle stick at the bottom",
 }
 PLANS = sorted(DESCRIPTIONS)
 

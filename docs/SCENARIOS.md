@@ -98,7 +98,7 @@ disarms after landing, at `--duration`, on a crash or with Ctrl-C.
 | `--baro-noise SIGMA[,TAU]` | correlated barometer noise |
 | `--gps-delay S` | the GPS S seconds late |
 | `--no-pitot` | the airspeed flag cleared: INAV flies on its virtual pitot |
-| `--rangefinder` | X-Plane's height over the ground as a rangefinder, up to 10 m |
+| `--rangefinder` | X-Plane's height over the ground as a rangefinder, up to 10 m (on by itself when INAV has a rangefinder: without readings it reports a hardware failure and refuses to arm) |
 | `--no-use-imu` | the plugin's own choice (`attitude_use_sensors` in `inavhitl.ini`) instead of INAV estimating its attitude from the simulated gyro, accelerometer and compass as on a real board (the default) |
 
 ## Faults

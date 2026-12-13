@@ -24,7 +24,7 @@ from .. import plans as planmod
 from .. import priority
 from .. import simframe as sf
 from ..runner import (ARM_TIMEOUT_S, FEATURE_GPS, GPS_FEATURE_OFF, AttitudeCheck, Console, _save_diff, _step,
-                      arming_flags, connect, leave_hitl, raise_sitl)
+                      arming_flags, connect, inav_sensors, leave_hitl, match_sensors, raise_sitl)
 from ..sensors import SensorModel, Truth
 from ..site import restore_site, set_site_option
 
@@ -262,7 +262,9 @@ def run(o):
 
         link, sitl = connect(o, log)
         raise_sitl(sitl, log)
-        check = AttitudeCheck(link, o, log, "X-Plane")
+        found = inav_sensors(link)
+        match_sensors(o, found, log, "X-Plane")
+        check = AttitudeCheck(found, o, log, "X-Plane")
         if o.site and seen:
             # before the plugin is in: these requests wait for their replies, which would swallow the plugin's
             v = xp.values

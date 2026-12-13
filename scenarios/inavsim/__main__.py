@@ -56,7 +56,8 @@ def common_arguments(p):
 
     g = p.add_argument_group("sensors")
     g.add_argument("--no-pitot", action="store_true", help="no airspeed sensor (a virtual pitot can still run)")
-    g.add_argument("--rangefinder", action="store_true", help="the height over the ground as a rangefinder, to 10 m")
+    g.add_argument("--rangefinder", action="store_true",
+                   help="the height over the ground as a rangefinder, to 10 m (on by itself when INAV has one)")
     g.add_argument("--current-sensor", action="store_true", help="the simulator's battery current as a current sensor")
     g.add_argument("--use-imu", action=argparse.BooleanOptionalAction, default=True,
                    help="INAV estimates its attitude from the plugin's gyro and accelerometer, as on a real board "

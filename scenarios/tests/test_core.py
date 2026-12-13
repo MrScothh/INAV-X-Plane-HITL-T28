@@ -309,14 +309,28 @@ class Still(unittest.TestCase):
             self.assertAlmostEqual(a, b, 6)
 
 
-class AttitudeCheck(unittest.TestCase):
-    def check(self, sensors, mag_rotate=0.0):
-        from inavsim import runner
+class BoardSensors(unittest.TestCase):
+    def test_a_rangefinder_gets_readings(self):
+        from inavsim import msp, runner
 
         class FakeLink:
             def request(self, cmd, payload=b"", wait_s=0.5):
-                return struct.pack("<HHHHBI", 0, 0, sensors, 0, 0, 0)          # MSP2_INAV_STATUS
-        return runner.AttitudeCheck(FakeLink(), argparse.Namespace(mag_rotate=mag_rotate), lambda text: None, "sim")
+                return struct.pack("<HHHHBI", 0, 0, 1 | 4 | 16, 0, 0, 0) if cmd == msp.MSP2_INAV_STATUS else None
+        found = runner.inav_sensors(FakeLink())
+        self.assertEqual(found, 1 | 4 | 16)
+        o, said = argparse.Namespace(rangefinder=False), []
+        runner.match_sensors(o, found, said.append, "sim")
+        self.assertTrue(o.rangefinder)
+        self.assertEqual(len(said), 1)
+        o = argparse.Namespace(rangefinder=False)
+        runner.match_sensors(o, 1 | 4, said.append, "sim")          # no rangefinder: nothing sent
+        self.assertFalse(o.rangefinder)
+
+
+class AttitudeCheck(unittest.TestCase):
+    def check(self, sensors, mag_rotate=0.0):
+        from inavsim import runner
+        return runner.AttitudeCheck(sensors, argparse.Namespace(mag_rotate=mag_rotate), lambda text: None, "sim")
 
     @staticmethod
     def reply(roll, pitch, yaw):

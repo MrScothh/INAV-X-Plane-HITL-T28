@@ -18,7 +18,7 @@ from . import msp
 from . import plans as planmod
 from . import priority
 from . import simframe as sf
-from .sensors import SensorModel
+from .sensors import RANGEFINDER_MAX_M, SensorModel
 from .site import restore_site, set_site_option
 from .sitl import Sitl
 
@@ -79,6 +79,8 @@ FEATURE_GPS = 1 << 7
 GPS_FEATURE_OFF = ("INAV turned its GPS feature off at boot, so it ignores the simulated GPS: give the GPS function "
                    "to a serial port, or set gps_provider = MSP")
 STALL_S = 0.02          # RealFlight sends a state every 3-4 ms
+LANDED_ARMED_S = 30.0
+SENSOR_MAG, SENSOR_RANGEFINDER = 1 << 2, 1 << 4      # MSP2_INAV_STATUS's sensor bits (packSensorStatus)
 
 
 def connect(o, log):
@@ -181,16 +183,29 @@ class StateFeed:
         return truth, False
 
 
+def inav_sensors(link):
+    """The sensors INAV has, as MSP2_INAV_STATUS's bits (0 without an answer)."""
+    st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
+    return struct.unpack_from("<H", st, 4)[0] if st and len(st) >= 6 else 0
+
+
+def match_sensors(o, sensors, log, name):
+    """A rangefinder INAV has gets the simulator's height over the ground: without readings INAV reports a hardware
+    failure and refuses to arm."""
+    if sensors & SENSOR_RANGEFINDER and not o.rangefinder:
+        o.rangefinder = True
+        log("INAV has a rangefinder: it gets %s's height over the ground (up to %.0f m)" % (name, RANGEFINDER_MAX_M))
+
+
 class AttitudeCheck:
     """A plan arms once INAV's attitude agrees with the simulator's, as a pilot waits on the ground after power-up: with
     HITL_USE_IMU INAV estimates it from the simulated sensors, fast only in its first 20 s, and a multirotor armed on a
     heading still off flies a growing spiral in position hold."""
 
-    def __init__(self, link, o, log, name):
+    def __init__(self, sensors, o, log, name):
         self.log, self.name = log, name
-        st = link.request(msp.MSP2_INAV_STATUS, b"", 0.5)
         # no compass, or one turned on purpose: no heading to compare
-        self.heading = bool(st and len(st) >= 6 and struct.unpack_from("<H", st, 4)[0] & 4) and not o.mag_rotate
+        self.heading = bool(sensors & SENSOR_MAG) and not o.mag_rotate
         self.ready_at = self.off = None
 
     def feed(self, sent, reply, t):
@@ -283,6 +298,7 @@ def run(backend, o):
     stalled_note = 0.0
     result = 0
     crashed = False
+    landed_since = None
     plan_memo = {}
     try:
         priority.set_priority(os.getpid())
@@ -292,8 +308,10 @@ def run(backend, o):
         log("%s connected" % backend.name)
         link, sitl = connect(o, log)
         raise_sitl(sitl, log)
+        found = inav_sensors(link)
+        match_sensors(o, found, log, backend.name)
         sensors = SensorModel(o)
-        check = AttitudeCheck(link, o, log, backend.name)
+        check = AttitudeCheck(found, o, log, backend.name)
         need_motors, servo_hz = backend.needs()
         hwnd = backend.window_handle() if font else None
         if font and not hwnd:
@@ -434,6 +452,15 @@ def run(backend, o):
                 report = now
             if plan and armed_at is not None and not armed and t - armed_at > 5:
                 log("disarmed")
+                break
+            # stopped on the ground but still armed: INAV did not see the landing
+            on_ground = (armed and armed_at is not None and t - armed_at > 20 and truth.agl is not None
+                         and truth.agl < 0.5 and truth.groundspeed < 0.3 and abs(truth.vel_ned[2]) < 0.1)
+            landed_since = (landed_since if landed_since is not None else now) if on_ground else None
+            if plan and landed_since is not None and now - landed_since > LANDED_ARMED_S:
+                log("INAV still armed %.0f s after the model stopped on the ground: the flight ends here"
+                    % LANDED_ARMED_S)
+                result = 1
                 break
     except KeyboardInterrupt:
         log("stopped")

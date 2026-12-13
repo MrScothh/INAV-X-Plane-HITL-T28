@@ -1,4 +1,5 @@
 #include "util.h"
+#include <XPLMCamera.h>
 #include "sound.h"
 
 #include <math.h>
@@ -152,31 +153,118 @@ void disableBrakes()
 
 //==============================================================
 //==============================================================
-// the chase camera's default position is inside the 1.2 m model: once the chase view is on, stepView() moves it back
-// and up as from the keyboard, a couple of steps per frame (all at once in one frame it landed above the model)
-#define VIEW_STEPS_BACK 200
-#define VIEW_STEPS_UP 30
-#define VIEW_STEPS_PER_FRAME 2
-#define VIEW_STEPS_DELAY_US 2000000
-static int viewStepsLeft = 0;
-static uint64_t viewStepsAt = 0;
+// X-Plane's chase camera starts inside the 1.2 m model and keeps whatever rotation the user once gave it: the plugin
+// holds the camera itself, behind the model along its heading, until the user picks another view
+#define CHASE_BACK_M 5.0f
+#define CHASE_UP_M 1.2f
+#define CHASE_GROUND_M 0.5f
+#define CHASE_HEADING_TAU_S 0.4f
+#define CHASE_DELAY_US 500000
+static uint64_t chaseAt = 0;
+static uint64_t chaseLastUs = 0;
+static float chaseHeading = 0.0f;
+static XPLMProbeRef chaseProbe = NULL;
+static bool chaseHeld = false;
+static bool chaseGood = false;
+static XPLMCameraPosition_t chaseLast;
 
-void stepView()
+static int chaseCamera(XPLMCameraPosition_t* pos, int losingControl, void* refcon)
 {
-  if (viewStepsLeft <= 0 || microsNow() < viewStepsAt)
+  if (losingControl || pos == NULL)
+  {
+    chaseHeld = false;
+    return 0;
+  }
+  static XPLMDataRef dfX = XPLMFindDataRef("sim/flightmodel/position/local_x");
+  static XPLMDataRef dfY = XPLMFindDataRef("sim/flightmodel/position/local_y");
+  static XPLMDataRef dfZ = XPLMFindDataRef("sim/flightmodel/position/local_z");
+  static XPLMDataRef dfPsi = XPLMFindDataRef("sim/flightmodel/position/psi");
+  const float psi = XPLMGetDataf(dfPsi);
+  const float acfX = (float)XPLMGetDatad(dfX);
+  const float acfY = (float)XPLMGetDatad(dfY);
+  const float acfZ = (float)XPLMGetDatad(dfZ);
+  // a flight model gone NaN for a frame must not stay in the camera: the last good view meanwhile
+  if (!isfinite(psi) || !isfinite(acfX) || !isfinite(acfY) || !isfinite(acfZ))
+  {
+    if (!chaseGood)
+    {
+      chaseHeld = false;
+      return 0;
+    }
+    *pos = chaseLast;
+    return 1;
+  }
+  const uint64_t now = microsNow();
+  // the heading smoothed, so the camera does not shake with every yaw correction; the first frame takes it whole
+  if (chaseLastUs == 0 || !isfinite(chaseHeading))
+  {
+    chaseHeading = psi;
+  }
+  const float k = chaseLastUs ? fminf(1.0f, (now - chaseLastUs) * 1e-6f / CHASE_HEADING_TAU_S) : 1.0f;
+  chaseLastUs = now;
+  // the short way round, and the camera's heading kept bounded, or the turns of a loiter wind it up
+  float d = psi - chaseHeading;
+  d -= 360.0f * floorf((d + 180.0f) / 360.0f);
+  chaseHeading += k * d;
+  chaseHeading -= 360.0f * floorf(chaseHeading / 360.0f);
+  const float h = chaseHeading * (float)CONST_PI / 180.0f;
+  // OpenGL coordinates: x east, y up, z south
+  pos->x = acfX - CHASE_BACK_M * sinf(h);
+  pos->y = acfY + CHASE_UP_M;
+  pos->z = acfZ + CHASE_BACK_M * cosf(h);
+  // over the ground behind the model, a slope rising behind a runway included
+  if (chaseProbe == NULL)
+  {
+    chaseProbe = XPLMCreateProbe(xplm_ProbeY);
+  }
+  XPLMProbeInfo_t ground;
+  ground.structSize = sizeof(ground);
+  if (XPLMProbeTerrainXYZ(chaseProbe, pos->x, pos->y, pos->z, &ground) == xplm_ProbeHitTerrain &&
+      pos->y < ground.locationY + CHASE_GROUND_M)
+  {
+    pos->y = ground.locationY + CHASE_GROUND_M;
+  }
+  pos->pitch = -atan2f(pos->y - acfY, CHASE_BACK_M) * 180.0f / (float)CONST_PI;
+  pos->heading = chaseHeading;
+  pos->roll = 0.0f;
+  pos->zoom = 1.0f;
+  chaseLast = *pos;
+  chaseGood = true;
+  return 1;
+}
+
+void releaseView()
+{
+  chaseAt = 0;
+  // the SDK asks not to release a camera this plugin does not hold
+  if (chaseHeld)
+  {
+    XPLMDontControlCamera();
+    chaseHeld = false;
+  }
+  if (chaseProbe != NULL)
+  {
+    XPLMDestroyProbe(chaseProbe);
+    chaseProbe = NULL;
+  }
+}
+
+void updateView()
+{
+  if (chaseAt == 0 || microsNow() < chaseAt)
   {
     return;
   }
-  static XPLMCommandRef back = XPLMFindCommand("sim/general/backward");
-  static XPLMCommandRef up = XPLMFindCommand("sim/general/up");
-  for (int i = 0; i < VIEW_STEPS_PER_FRAME && viewStepsLeft > 0; i++, viewStepsLeft--)
+  chaseAt = 0;
+  // a cockpit view the user picked in the meantime stays
+  static XPLMDataRef dfExternal = XPLMFindDataRef("sim/graphics/view/view_is_external");
+  if (dfExternal != NULL && XPLMGetDatai(dfExternal) == 0)
   {
-    XPLMCommandRef c = viewStepsLeft > VIEW_STEPS_UP ? back : up;
-    if (c != NULL)
-    {
-      XPLMCommandOnce(c);
-    }
+    return;
   }
+  chaseLastUs = 0;
+  XPLMControlCamera(xplm_ControlCameraUntilViewChanges, chaseCamera, NULL);
+  chaseHeld = true;
 }
 
 void setView()
@@ -186,8 +274,8 @@ void setView()
   if (chase != NULL)
   {
     XPLMCommandOnce(chase);
-    viewStepsLeft = VIEW_STEPS_BACK + VIEW_STEPS_UP;
-    viewStepsAt = microsNow() + VIEW_STEPS_DELAY_US;
+    // after the view change, or X-Plane takes the camera straight back
+    chaseAt = microsNow() + CHASE_DELAY_US;
   }
 
   XPLMDataRef df_fov = XPLMFindDataRef("sim/graphics/view/field_of_view_deg");

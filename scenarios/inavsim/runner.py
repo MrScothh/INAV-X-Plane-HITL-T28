@@ -289,6 +289,7 @@ def run(backend, o):
     motor_us = 1000
     debug = [0] * 8
     servos, motors = [], []
+    outputs_in_reply = False
     last_servo = last_status = 0.0
     armed = False
     armed_at = None
@@ -373,15 +374,18 @@ def run(backend, o):
             frame.rc = rc
             if radio_lost or "failsafe" in active:
                 frame.flags |= sf.FAILSAFE_TRIGGERED
+            if need_motors or servo_hz:
+                frame.flags |= sf.OUTPUTS
             wanted = {msp.MSP_SIMULATOR}
             try:
                 # a reply that came late would pass for this frame's, and every frame after would be one behind
                 link.drain()
                 out = msp.request_v2(msp.MSP_SIMULATOR, frame.encode())
-                if need_motors:
+                # a firmware without the outputs in the reply gets the two requests
+                if need_motors and not outputs_in_reply:
                     out += msp.request_v2(msp.MSP_MOTOR)
                     wanted.add(msp.MSP_MOTOR)
-                if servo_hz and (servo_hz >= 1000 or now - last_servo >= 1.0 / servo_hz):
+                if servo_hz and not outputs_in_reply and (servo_hz >= 1000 or now - last_servo >= 1.0 / servo_hz):
                     last_servo = now
                     out += msp.request_v2(msp.MSP_SERVO)
                     wanted.add(msp.MSP_SERVO)
@@ -400,7 +404,12 @@ def run(backend, o):
                 missed += 1
                 continue
             frames += 1
-            if osd_sock and screen.feed(got[msp.MSP_SIMULATOR][19:]) and now - last_osd >= 0.1:
+            if reply.motors is not None:
+                if not outputs_in_reply:
+                    log("INAV sends its motor and servo outputs in the reply")
+                outputs_in_reply = True
+                motors, servos = reply.motors, reply.servos
+            if osd_sock and screen.feed(reply.osd) and now - last_osd >= 0.1:
                 last_osd = now
                 osd_sock.sendto(screen.pack(), ("127.0.0.1", o.osd_port))
             armed = reply.armed

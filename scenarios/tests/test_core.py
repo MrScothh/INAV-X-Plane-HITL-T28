@@ -60,6 +60,32 @@ class Frame(unittest.TestCase):
         r = sf.SimReply.decode(p)
         self.assertEqual((r.roll, r.throttle_us, r.debug_index, r.debug_value), (10, 1700, 3, -7))
         self.assertTrue(r.armed and r.airplane)
+        self.assertIsNone(r.motors)
+
+    def test_reply_outputs(self):
+        # #12326: motor count, motors, servo count, servos, then the OSD data that starts with 255
+        head = struct.pack("<4hBi3h", 0, 0, 0, 0, 64, 0, 1, 2, 3)
+        osd = bytes([255, 16, 30, 0, 0, 0])
+        r = sf.SimReply.decode(head + struct.pack("<B4hB3h", 4, 1100, 1200, 1300, 1400, 3, 1500, 1000, 2000) + osd)
+        self.assertEqual(r.attitude_dd, (1, 2, 3))
+        self.assertEqual(r.motors, [1100, 1200, 1300, 1400])
+        self.assertEqual(r.servos, [1500, 1000, 2000])
+        self.assertEqual(r.osd, osd)
+        # an airplane without motors in the mixer, and a firmware that ignores the flag
+        r = sf.SimReply.decode(head + struct.pack("<BB2h", 0, 2, 1500, 1600) + osd)
+        self.assertEqual((r.motors, r.servos, r.osd), ([], [1500, 1600], osd))
+        r = sf.SimReply.decode(head + osd)
+        self.assertEqual((r.motors, r.servos, r.osd), (None, None, osd))
+        r = sf.SimReply.decode(head)
+        self.assertEqual((r.motors, r.osd), (None, b""))
+        # cut short: no outputs, and no OSD read from the middle of them
+        r = sf.SimReply.decode(head + struct.pack("<B2h", 4, 1100, 1200))
+        self.assertIsNone(r.motors)
+        self.assertNotEqual(r.osd[:1], bytes([255]))
+
+    def test_outputs_flag_through_a_bridge(self):
+        f = sf.SimFrame(flags=sf.ENABLE | sf.OUTPUTS)
+        self.assertTrue(sf.SimFrame.decode(f.encode()).encode()[2] & 0x80)
 
 
 class Errors(unittest.TestCase):

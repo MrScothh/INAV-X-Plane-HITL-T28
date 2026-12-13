@@ -16,6 +16,7 @@ CURRENT_SENSOR = 1 << 10
 SIM_RC_INPUT = 1 << 11
 RANGEFINDER = 1 << 12
 FAILSAFE_TRIGGERED = 1 << 13
+OUTPUTS = 1 << 15                # format 3: the reply carries the mixer's motor and servo outputs (#12326)
 
 RC_CHANNELS = 8
 NO_RANGE = 0xFFFF
@@ -118,7 +119,8 @@ class SimFrame:
 
 @dataclass
 class SimReply:
-    """INAV's answer: its stabilised outputs (-500..500, throttle -500 when disarmed), one debug value, its attitude."""
+    """INAV's answer: its stabilised outputs (-500..500, throttle -500 when disarmed), one debug value, its attitude,
+    the mixer's outputs in us if asked for with OUTPUTS and known to the firmware (else None), then the OSD data."""
     roll: int
     pitch: int
     yaw: int
@@ -128,6 +130,9 @@ class SimReply:
     armed: bool
     airplane: bool
     attitude_dd: tuple
+    motors: list = None
+    servos: list = None
+    osd: bytes = b""
 
     @classmethod
     def decode(cls, payload):
@@ -137,7 +142,20 @@ class SimReply:
         index = payload[8]
         value = struct.unpack_from("<i", payload, 9)[0]
         attitude = struct.unpack_from("<3h", payload, 13) if len(payload) >= 19 else (0, 0, 0)
-        return cls(roll, pitch, yaw, throttle, index & 7, value, bool(index & 64), bool(index & 128), attitude)
+        reply = cls(roll, pitch, yaw, throttle, index & 7, value, bool(index & 64), bool(index & 128), attitude)
+        i = 19
+        # the OSD data starts with 255, a count never does
+        if len(payload) > i and payload[i] != 255:
+            n = payload[i]
+            if len(payload) >= i + 2 + 2 * n:
+                motors = list(struct.unpack_from("<%dh" % n, payload, i + 1))
+                j = i + 1 + 2 * n
+                m = payload[j]
+                if len(payload) >= j + 1 + 2 * m:
+                    reply.motors, reply.servos = motors, list(struct.unpack_from("<%dh" % m, payload, j + 1))
+                    i = j + 1 + 2 * m
+        reply.osd = bytes(payload[i:])
+        return reply
 
     @property
     def throttle_us(self):

@@ -185,6 +185,7 @@ def run(o):
     phase = ""
     in_flight, sent_at, pending = False, 0.0, None
     last_payload, last_plugin_at = None, 0.0
+    seen_format = seen_outputs = None
     outputs = ["", "", "", ""]
     inav_attitude = ["", "", ""]
     diag = ["", "", "", "", ""]
@@ -320,6 +321,10 @@ def run(o):
             for version, direction, cmd, payload, raw in from_plugin.feed(data):
                 if version == 2 and cmd == msp.MSP_SIMULATOR and payload and payload[0] in (2, 3):
                     frame = sf.SimFrame.decode(payload)
+                    asked = bool(frame.flags & sf.OUTPUTS)
+                    if seen_format != (payload[0], asked):
+                        seen_format = (payload[0], asked)
+                        log("the plugin sends format %d%s" % (payload[0], ", asking for the outputs" if asked else ""))
                     if not frame.flags & sf.ENABLE:
                         link.write(raw)          # the plugin leaving HITL
                         continue
@@ -361,6 +366,9 @@ def run(o):
                     continue
                 if version == 2 and cmd == msp.MSP_SIMULATOR:
                     reply = sf.SimReply.decode(payload)
+                    if reply and seen_format and seen_format[1] and seen_outputs != (reply.motors is not None):
+                        seen_outputs = reply.motors is not None
+                        log("INAV's reply %s the outputs" % ("carries" if seen_outputs else "does not carry"))
                     if reply:
                         check.feed(last_frame, reply, t)
                         armed = reply.armed

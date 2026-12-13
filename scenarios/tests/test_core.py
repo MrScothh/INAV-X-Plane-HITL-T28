@@ -170,6 +170,14 @@ class Plans(unittest.TestCase):
         rc, _, phase = plans.sticks(plan, t, False, 90.0, memo)
         self.assertNotEqual(phase, "height back")
 
+    def test_hover_climb_manual(self):
+        # the climb in ANGLE (channel 6 low) on the throttle stick, then POSHOLD (middle)
+        plan = plans.build("hover_land", {"hover_climb_manual": 1, "hover_climb": 1650})
+        rc, _, phase = plans.sticks(plan, 2.0, False)
+        self.assertEqual((phase, rc[2], rc[5]), ("climb", 1650, 1000))
+        rc, _, phase = plans.sticks(plan, 30.0, False)
+        self.assertEqual((phase, rc[2], rc[5]), ("land", 1000, 1500))
+
 
 
 class Proxy(unittest.TestCase):

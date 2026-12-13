@@ -31,6 +31,7 @@ DEFAULTS = {
     "tune_min_agl": 60.0,         # autotune: under this height the plan climbs back (sticks under the tuning threshold)
     "hover_climb": 1800,         # multirotor: throttle stick for the climb in POSHOLD
     "hover_climb_s": 10.0,
+    "hover_climb_manual": 0,     # 1: climb in ANGLE on the throttle stick, for a POSHOLD that climbs too slowly
     "hover_away_s": 6.0,         # seconds flown forward in POSHOLD before the RTH
 }
 
@@ -51,7 +52,7 @@ def _hover(p):
     t = 1 + p["hover_climb_s"]
     return [
         (0, "spool up", 1500, 1500, 1000, 1500, {"mode": "poshold"}),
-        (1, "climb", 1500, 1500, p["hover_climb"], 1500, {"mode": "poshold"}),
+        (1, "climb", 1500, 1500, p["hover_climb"], 1500, {"mode": "angle" if p["hover_climb_manual"] else "poshold"}),
         (t, "hover", 1500, 1500, 1500, 1500, {"mode": "poshold"}),
         # away from home in POSHOLD (the pitch stick asks for a speed), so the RTH that follows has a way to come back
         (t + 3, "away", 1500, 1300, 1500, 1500, {"mode": "poshold"}),

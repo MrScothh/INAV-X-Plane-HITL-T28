@@ -51,7 +51,8 @@ class Sitl:
         if not os.path.isfile(self.exe):
             sys.exit("no SITL at %s" % self.exe)
         os.makedirs(self.workdir, exist_ok=True)
-        args = ["--path=" + self.eeprom, "--tcpbaseport=%d" % self.port]
+        # INAV 8's SITL has no --tcpbaseport and stops at it; 5760 is the default of every version
+        args = ["--path=" + self.eeprom] + ([] if self.port == 5760 else ["--tcpbaseport=%d" % self.port])
         if self.wsl:
             r = self._wsl("hostname", "-I")
             if r.returncode != 0 or not r.stdout.split():
@@ -99,7 +100,8 @@ class Sitl:
             if self.proc and self.proc.poll() is not None and not self.pids():
                 break
             time.sleep(0.2)
-        sys.exit("the SITL did not open TCP port %d (see %s)" % (self.port, os.path.join(self.workdir, "sitl.log")))
+        hint = " (INAV 8's SITL takes no other port than 5760)" if self.port != 5760 else ""
+        sys.exit("the SITL did not open TCP port %d%s (see %s)" % (self.port, hint, os.path.join(self.workdir, "sitl.log")))
 
     def restarted(self, wait_s=20.0):
         """After a save the SITL restarts itself: wait for its port to close and open again."""

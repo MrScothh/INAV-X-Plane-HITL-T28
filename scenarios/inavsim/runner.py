@@ -3,6 +3,7 @@ to the simulator's model."""
 import csv
 import importlib.util
 import os
+import re
 import signal
 import socket
 import struct
@@ -83,6 +84,53 @@ LANDED_ARMED_S = 30.0
 SENSOR_MAG, SENSOR_RANGEFINDER = 1 << 2, 1 << 4      # MSP2_INAV_STATUS's sensor bits (packSensorStatus)
 
 
+MSP_FC_VERSION = 3
+HITL_MULTIROTOR_FPS = 150      # measured: a quad tipped over at 100 frames/s on a TBS Lucid H7, flew at 230
+MSP_SET_RAW_RC = 200
+FAKE_RANGEFINDER = re.compile(r"set\s+rangefinder_hardware\s*=\s*fake", re.IGNORECASE)
+
+
+class Wire:
+    """How this INAV takes the frames: format 3 from INAV 9.1; format 2 before, with the sticks over MSP_SET_RAW_RC
+    (receiver_type MSP) and the radio lost by holding them back. A board without the HITL serial changes answers
+    about one MSP command per serial run: the sticks go only when they change, and often enough for the MSP
+    receiver, which calls the radio lost after 200 ms."""
+    RC_REFRESH_S = 0.1
+
+    def __init__(self, version):
+        self.version = version
+        self.fmt = 3 if version is None or version >= (9, 1) else 2
+        self.rc_sent, self.rc_at = None, 0.0
+
+    def frame(self, frame, now=None):
+        out = msp.request_v2(msp.MSP_SIMULATOR, frame.encode(self.fmt))
+        if self.fmt == 2 and frame.rc is not None and not frame.flags & sf.FAILSAFE_TRIGGERED:
+            rc = [sf.clampu16(c) for c in frame.rc]
+            now = time.monotonic() if now is None else now
+            if rc != self.rc_sent or now - self.rc_at >= self.RC_REFRESH_S:
+                out += msp.request_v2(MSP_SET_RAW_RC, struct.pack("<%dH" % len(rc), *rc))
+                self.rc_sent, self.rc_at = rc, now
+        return out
+
+
+def fc_version(target, baud, wait_s=15.0):
+    """INAV's version (major, minor, patch), None without an answer; the link is closed again."""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            link = msp.Link(target, baud)
+            break
+        except OSError:
+            if time.monotonic() > end:
+                return None
+            time.sleep(0.5)
+    try:
+        v = link.request(MSP_FC_VERSION, b"", 1.0)
+        return tuple(v[:3]) if v and len(v) >= 3 else None
+    finally:
+        link.close()
+
+
 def connect(o, log):
     """The INAV to fly: a SITL started here, a SITL already running, or a flight controller. Returns (link, sitl)."""
     sitl = None
@@ -99,6 +147,12 @@ def connect(o, log):
 
 def _connect(o, log, sitl):
     target = sitl.target if sitl else (o.tcp or o.port)
+    wire = Wire(fc_version(target, o.baud))
+    giving_rc = bool(getattr(o, "plan", None)) or getattr(o, "rc", None) == "sim"
+    if wire.fmt == 2:
+        log("INAV %d.%d.%d reads frame format 2 (9.1 and later read 3): %sno rangefinder or current sensor from the "
+            "simulator" % (wire.version + ("the sticks over MSP_SET_RAW_RC with receiver_type MSP, " if giving_rc else "",)))
+        o.current_sensor = False
     configs = list(o.config or [])
     if not o.port:
         here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "configs")
@@ -112,6 +166,15 @@ def _connect(o, log, sitl):
         # saved on a flight controller: its own configuration kept first
         backup = "inav_diff_before_%s.txt" % time.strftime("%Y%m%d_%H%M%S") if o.port else None
         lines = [line for path in configs for line in cli.read_lines(path)]
+        if wire.fmt == 2:
+            if giving_rc:
+                lines.append("set receiver_type = MSP")
+            # a fake rangefinder with nothing to read is a hardware failure, and INAV refuses to arm
+            fake = [i for i, line in enumerate(lines) if FAKE_RANGEFINDER.fullmatch(line.strip())]
+            for i in fake:
+                lines[i] = "set rangefinder_hardware = NONE"
+            if fake:
+                log("the configuration's fake rangefinder is off: frame format 2 cannot feed it")
         log("CLI: %d lines from %s" % (len(lines), ", ".join(configs)))
         refused = cli.apply(target, lines, o.baud, log, backup)
         if backup:
@@ -131,6 +194,7 @@ def _connect(o, log, sitl):
             if time.monotonic() > end:
                 raise
             time.sleep(0.5)
+    link.wire = wire
     wait_boot(link, log)
     if o.port:
         wait_calibrated(link, log)
@@ -189,10 +253,15 @@ def inav_sensors(link):
     return struct.unpack_from("<H", st, 4)[0] if st and len(st) >= 6 else 0
 
 
-def match_sensors(o, sensors, log, name):
+def match_sensors(o, sensors, log, name, fmt=3):
     """A rangefinder INAV has gets the simulator's height over the ground: without readings INAV reports a hardware
     failure and refuses to arm."""
-    if sensors & SENSOR_RANGEFINDER and not o.rangefinder:
+    if fmt == 2:
+        o.rangefinder = False
+        if sensors & SENSOR_RANGEFINDER:
+            log("WARNING: INAV has a rangefinder that frame format 2 cannot feed: it reports a hardware failure and "
+                "refuses to arm (rangefinder_hardware = NONE, or INAV 9.1 and later)")
+    elif sensors & SENSOR_RANGEFINDER and not o.rangefinder:
         o.rangefinder = True
         log("INAV has a rangefinder: it gets %s's height over the ground (up to %.0f m)" % (name, RANGEFINDER_MAX_M))
 
@@ -242,7 +311,7 @@ def leave_hitl(link, last_frame, giving_rc, log, wait_s=5.0):
             last_frame.flags &= ~sf.FAILSAFE_TRIGGERED
             end = time.monotonic() + wait_s
             while time.monotonic() < end:
-                link.send(msp.MSP_SIMULATOR, last_frame.encode())
+                link.write(link.wire.frame(last_frame))
                 reply = sf.SimReply.decode(link.receive(msp.MSP_SIMULATOR, 0.05) or b"")
                 if reply and not reply.armed:
                     break
@@ -252,7 +321,7 @@ def leave_hitl(link, last_frame, giving_rc, log, wait_s=5.0):
             last_frame.rc[1] = 2000
             end = time.monotonic() + 0.5
             while time.monotonic() < end:
-                link.send(msp.MSP_SIMULATOR, last_frame.encode())
+                link.write(link.wire.frame(last_frame))
                 link.receive(msp.MSP_SIMULATOR, 0.05)
                 time.sleep(0.01)
         link.send(msp.MSP_SIMULATOR, sf.LEAVE_HITL)
@@ -290,6 +359,7 @@ def run(backend, o):
     debug = [0] * 8
     servos, motors = [], []
     outputs_in_reply = False
+    rate_checked = False
     last_servo = last_status = 0.0
     armed = False
     armed_at = None
@@ -310,7 +380,7 @@ def run(backend, o):
         link, sitl = connect(o, log)
         raise_sitl(sitl, log)
         found = inav_sensors(link)
-        match_sensors(o, found, log, backend.name)
+        match_sensors(o, found, log, backend.name, link.wire.fmt)
         sensors = SensorModel(o)
         check = AttitudeCheck(found, o, log, backend.name)
         need_motors, servo_hz = backend.needs()
@@ -374,13 +444,13 @@ def run(backend, o):
             frame.rc = rc
             if radio_lost or "failsafe" in active:
                 frame.flags |= sf.FAILSAFE_TRIGGERED
-            if need_motors or servo_hz:
+            if (need_motors or servo_hz) and link.wire.fmt == 3:
                 frame.flags |= sf.OUTPUTS
             wanted = {msp.MSP_SIMULATOR}
             try:
                 # a reply that came late would pass for this frame's, and every frame after would be one behind
                 link.drain()
-                out = msp.request_v2(msp.MSP_SIMULATOR, frame.encode())
+                out = link.wire.frame(frame)
                 # a firmware without the outputs in the reply gets the two requests
                 if need_motors and not outputs_in_reply:
                     out += msp.request_v2(msp.MSP_MOTOR)
@@ -399,11 +469,18 @@ def run(backend, o):
                 motors = list(struct.unpack_from("<%dH" % (len(got[msp.MSP_MOTOR]) // 2), got[msp.MSP_MOTOR]))
             if msp.MSP_SERVO in got:
                 servos = list(struct.unpack_from("<%dH" % (len(got[msp.MSP_SERVO]) // 2), got[msp.MSP_SERVO]))
-            reply = sf.SimReply.decode(got.get(msp.MSP_SIMULATOR, b""))
+            reply = sf.SimReply.decode(got.get(msp.MSP_SIMULATOR, b""), bool(frame.flags & sf.OUTPUTS))
             if reply is None:
                 missed += 1
                 continue
             frames += 1
+            if not rate_checked and t >= 3.0:
+                rate_checked = True
+                rate = frames / max(now - report, 1e-3)
+                if o.port and not reply.airplane and rate < HITL_MULTIROTOR_FPS:
+                    log("WARNING: INAV answers %.0f frames/s over its serial link: a multirotor in HITL needs about 200, "
+                        "or its attitude loop oscillates and it tips over at take-off. A board without INAV's HITL "
+                        "serial changes (#12323-#12325) answers one MSP command per serial run" % rate)
             if reply.motors is not None:
                 if not outputs_in_reply:
                     log("INAV sends its motor and servo outputs in the reply")

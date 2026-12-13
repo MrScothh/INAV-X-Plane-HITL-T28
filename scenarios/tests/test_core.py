@@ -67,22 +67,67 @@ class Frame(unittest.TestCase):
         # #12326: motor count, motors, servo count, servos, then the OSD data that starts with 255
         head = struct.pack("<4hBi3h", 0, 0, 0, 0, 64, 0, 1, 2, 3)
         osd = bytes([255, 16, 30, 0, 0, 0])
-        r = sf.SimReply.decode(head + struct.pack("<B4hB3h", 4, 1100, 1200, 1300, 1400, 3, 1500, 1000, 2000) + osd)
+        with_outputs = head + struct.pack("<B4hB3h", 4, 1100, 1200, 1300, 1400, 3, 1500, 1000, 2000) + osd
+        r = sf.SimReply.decode(with_outputs, True)
         self.assertEqual(r.attitude_dd, (1, 2, 3))
         self.assertEqual(r.motors, [1100, 1200, 1300, 1400])
         self.assertEqual(r.servos, [1500, 1000, 2000])
         self.assertEqual(r.osd, osd)
         # an airplane without motors in the mixer, and a firmware that ignores the flag
-        r = sf.SimReply.decode(head + struct.pack("<BB2h", 0, 2, 1500, 1600) + osd)
+        r = sf.SimReply.decode(head + struct.pack("<BB2h", 0, 2, 1500, 1600) + osd, True)
         self.assertEqual((r.motors, r.servos, r.osd), ([], [1500, 1600], osd))
-        r = sf.SimReply.decode(head + osd)
+        r = sf.SimReply.decode(head + osd, True)
         self.assertEqual((r.motors, r.servos, r.osd), (None, None, osd))
-        r = sf.SimReply.decode(head)
+        r = sf.SimReply.decode(head, True)
         self.assertEqual((r.motors, r.osd), (None, b""))
+        # not asked for: never looked for (INAV 7's OSD data had no 255 in front)
+        r = sf.SimReply.decode(with_outputs)
+        self.assertEqual((r.motors, r.osd), (None, with_outputs[19:]))
         # cut short: no outputs, and no OSD read from the middle of them
-        r = sf.SimReply.decode(head + struct.pack("<B2h", 4, 1100, 1200))
+        r = sf.SimReply.decode(head + struct.pack("<B2h", 4, 1100, 1200), True)
         self.assertIsNone(r.motors)
         self.assertNotEqual(r.osd[:1], bytes([255]))
+
+    def test_format2(self):
+        # INAV 8 and 9.0: one flag byte, vbat and airspeed, the high flag byte with GPS_TIMEOUT and PITOT_FAILURE only
+        f = SensorModel(options()).base_frame(truth(), 0.0)
+        f.flags |= sf.GPS_TIMEOUT | sf.RANGEFINDER | sf.OUTPUTS
+        f.rc = [1500] * 8
+        p = f.encode(2)
+        self.assertEqual((len(p), p[0], p[-1]), (58, 2, sf.GPS_TIMEOUT >> 8))
+        g = sf.SimFrame.decode(p)
+        self.assertEqual((g.lat, g.roll_dd, g.vbat_dv, g.airspeed_cms), (f.lat, f.roll_dd, 162, 1200))
+        self.assertTrue(g.flags & sf.GPS_TIMEOUT and not g.flags & sf.OUTPUTS)
+        self.assertIsNone(g.rc)
+        self.assertEqual(sf.LEAVE_HITL, bytes([2, 0]))
+
+    def test_wire(self):
+        from inavsim.runner import Wire
+        self.assertEqual((Wire((9, 0, 1)).fmt, Wire((9, 1, 0)).fmt, Wire((10, 0, 0)).fmt, Wire(None).fmt), (2, 3, 3, 3))
+        f = sf.SimFrame()
+        f.rc = [1500, 1500, 1000, 1500, 2000, 1000, 1000, 1000]
+        w = Wire((8, 0, 1))
+        sticks = struct.pack("<8H", *f.rc)
+        self.assertIn(sticks, w.frame(f, 10.0))                         # the sticks over MSP_SET_RAW_RC
+        self.assertNotIn(sticks, w.frame(f, 10.05))                     # unchanged: not again so soon
+        self.assertIn(sticks, w.frame(f, 10.15))                        # but before INAV's 200 ms run out
+        f.rc[2] = 1234.6                                                    # a plan's ramp gives floats
+        self.assertIn(struct.pack("<8H", 1500, 1500, 1235, 1500, 2000, 1000, 1000, 1000), w.frame(f, 10.16))
+        f.rc[2] = 1000
+        f.flags |= sf.FAILSAFE_TRIGGERED
+        self.assertNotIn(sticks, Wire((8, 0, 1)).frame(f))                # the radio lost: no sticks
+        self.assertEqual(Wire((9, 1, 0)).frame(f)[8], 3)                 # format 3 after the MSP v2 header
+
+    def test_feeding(self):
+        # the X-Plane plugin's stop frame (two bytes) and cut frames pass, frames that feed INAV are decoded
+        f = sf.SimFrame(flags=sf.ENABLE)
+        self.assertIsNone(sf.SimFrame.feeding(bytes([2, 0])))
+        self.assertIsNone(sf.SimFrame.feeding(sf.LEAVE_HITL))
+        self.assertIsNone(sf.SimFrame.feeding(bytes([3, 0, 0])))
+        self.assertIsNone(sf.SimFrame.feeding(f.encode()[:20]))
+        self.assertIsNone(sf.SimFrame.feeding(bytes([3, 1])))
+        self.assertEqual(sf.SimFrame.feeding(f.encode(2)).flags & sf.ENABLE, sf.ENABLE)
+        self.assertEqual(sf.SimFrame.feeding(f.encode()).flags & sf.ENABLE, sf.ENABLE)
 
     def test_outputs_flag_through_a_bridge(self):
         f = sf.SimFrame(flags=sf.ENABLE | sf.OUTPUTS)
@@ -324,11 +369,15 @@ class LeaveHitl(unittest.TestCase):
         from inavsim import simframe as sf
 
         class FakeLink:
-            def __init__(self):
+            def __init__(self, version):
                 self.sent = []
+                self.wire = runner.Wire(version)
 
             def send(self, cmd, payload=b""):
                 self.sent.append((cmd, payload))
+
+            def write(self, data):
+                self.sent += [(cmd, payload) for _, _, cmd, payload, _ in msp.Splitter().feed(data)]
 
             def receive(self, cmd, wait_s):
                 # INAV's reply: disarmed (attitude and the rest zero)
@@ -338,14 +387,20 @@ class LeaveHitl(unittest.TestCase):
                 self.send(cmd, payload)
                 return struct.pack("<HHHHI", 0, 0, 0, 0, 0)         # MSP2_INAV_STATUS: not armed
 
-        link = FakeLink()
-        frame = sf.SimFrame(flags=sf.ENABLE)
-        frame.rc = [1500] * 8
-        runner.leave_hitl(link, frame, True, lambda text: None, wait_s=0.2)
-        sims = [p for c, p in link.sent if c == msp.MSP_SIMULATOR]
-        self.assertEqual(sims[-1], sf.LEAVE_HITL)
-        self.assertTrue(any(sf.SimFrame.decode(p).rc[1] == 2000 for p in sims[:-1]))     # pitch up: stats closed
-        self.assertIn(msp.MSP2_INAV_STATUS, [c for c, _ in link.sent])
+        for version in ((10, 0, 0), (9, 0, 1)):
+            link = FakeLink(version)
+            frame = sf.SimFrame(flags=sf.ENABLE)
+            frame.rc = [1500] * 8
+            runner.leave_hitl(link, frame, True, lambda text: None, wait_s=0.2)
+            sims = [p for c, p in link.sent if c == msp.MSP_SIMULATOR]
+            self.assertEqual(sims[-1], sf.LEAVE_HITL)
+            self.assertIn(msp.MSP2_INAV_STATUS, [c for c, _ in link.sent])
+            if version >= (9, 1):
+                self.assertTrue(any(sf.SimFrame.decode(p).rc[1] == 2000 for p in sims[:-1]))   # pitch up: stats closed
+            else:
+                self.assertEqual({p[0] for p in sims[:-1]}, {2})
+                sticks = [struct.unpack("<8H", p) for c, p in link.sent if c == runner.MSP_SET_RAW_RC]
+                self.assertTrue(sticks and sticks[-1][1] == 2000)
 
 
 class Still(unittest.TestCase):
@@ -377,6 +432,10 @@ class BoardSensors(unittest.TestCase):
         o = argparse.Namespace(rangefinder=False)
         runner.match_sensors(o, 1 | 4, said.append, "sim")          # no rangefinder: nothing sent
         self.assertFalse(o.rangefinder)
+        o = argparse.Namespace(rangefinder=True)
+        runner.match_sensors(o, found, said.append, "sim", 2)       # format 2 carries no rangefinder: a warning
+        self.assertFalse(o.rangefinder)
+        self.assertEqual(len(said), 2)
 
 
 class AttitudeCheck(unittest.TestCase):

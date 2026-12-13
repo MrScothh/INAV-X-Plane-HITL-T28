@@ -214,7 +214,7 @@ def run(o):
         frame.rc = rc
         if radio_lost or "failsafe" in active:
             frame.flags |= sf.FAILSAFE_TRIGGERED
-        link.write(msp.request_v2(msp.MSP_SIMULATOR, frame.encode()))
+        link.write(link.wire.frame(frame))
         in_flight, sent_at = True, now
         frames += 1
         last_frame = frame
@@ -264,7 +264,7 @@ def run(o):
         link, sitl = connect(o, log)
         raise_sitl(sitl, log)
         found = inav_sensors(link)
-        match_sensors(o, found, log, "X-Plane")
+        match_sensors(o, found, log, "X-Plane", link.wire.fmt)
         check = AttitudeCheck(found, o, log, "X-Plane")
         if o.site and seen:
             # before the plugin is in: these requests wait for their replies, which would swallow the plugin's
@@ -320,14 +320,14 @@ def run(o):
                 data = b""
             for version, direction, cmd, payload, raw in from_plugin.feed(data):
                 if version == 2 and cmd == msp.MSP_SIMULATOR and payload and payload[0] in (2, 3):
-                    frame = sf.SimFrame.decode(payload)
+                    frame = sf.SimFrame.feeding(payload)
+                    if frame is None:
+                        link.write(raw)          # the plugin leaving HITL, or a frame INAV judges itself
+                        continue
                     asked = bool(frame.flags & sf.OUTPUTS)
                     if seen_format != (payload[0], asked):
                         seen_format = (payload[0], asked)
                         log("the plugin sends format %d%s" % (payload[0], ", asking for the outputs" if asked else ""))
-                    if not frame.flags & sf.ENABLE:
-                        link.write(raw)          # the plugin leaving HITL
-                        continue
                     # one frame in flight to INAV at a time, the newest held meanwhile (stock INAV answers one MSP
                     # command per serial run, and a plugin sending every X-Plane frame would overflow its queue); the
                     # plugin flags new GPS data on one frame only, so a frame passed over hands that flag on
@@ -365,8 +365,10 @@ def run(o):
                         log(GPS_FEATURE_OFF)
                     continue
                 if version == 2 and cmd == msp.MSP_SIMULATOR:
-                    reply = sf.SimReply.decode(payload)
-                    if reply and seen_format and seen_format[1] and seen_outputs != (reply.motors is not None):
+                    # the reply to a frame of ours: a stop frame the plugin sent goes on as it is
+                    asked = bool(in_flight and last_frame is not None and last_frame.flags & sf.OUTPUTS)
+                    reply = sf.SimReply.decode(payload, asked)
+                    if reply and asked and seen_outputs != (reply.motors is not None):
                         seen_outputs = reply.motors is not None
                         log("INAV's reply %s the outputs" % ("carries" if seen_outputs else "does not carry"))
                     if reply:

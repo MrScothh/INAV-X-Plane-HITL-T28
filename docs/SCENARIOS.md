@@ -34,6 +34,19 @@ On the way the tool:
 The plugin has sensor models of its own (`inavhitl.ini`: `sensor_noise`, `mag_current`, `baro_dynamic`): use either
 those or the tool's, not both, or the errors add up.
 
+## INAV versions
+
+The plugin sends format 3 to INAV 9.1 and later and format 2 to older ones; the tool reads INAV's version and passes
+the frames on in the format INAV reads. From 9.1 the sticks of a plan, the rangefinder, the current sensor and the
+failsafe flag travel in the frame. INAV 8.0 and 9.0 read format 2: the sticks go over MSP_SET_RAW_RC (the tool sets
+`receiver_type = MSP` for a plan), the radio lost is the sticks held back, and there is no rangefinder or current
+sensor from the simulator. INAV 8's SITL takes no other TCP port than 5760: give the plugin another one
+(`--plugin-port 5761`, its UART2).
+
+On a flight controller without INAV's HITL serial changes (#12323-#12325), which answers one MSP command per serial
+run, the frames reach INAV 40-95 times a second (measured on a TBS Lucid H7 Wing with 9.0.1 and 10.0): enough for the
+T-28.
+
 ## Starting a SITL
 
 `--sitl EXE` starts INAV's SITL with its own TCP port (`--sitl-port`) and eeprom (`--sitl-dir`), loads the profile's
